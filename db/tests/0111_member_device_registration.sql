@@ -43,11 +43,15 @@ BEGIN
   UPDATE iam.user_auth_sessions SET device_registration_id=e WHERE tenant_id=a AND session_id=s2;
   RAISE EXCEPTION 'synthetic rollback' USING ERRCODE='P0002';
  EXCEPTION WHEN no_data_found THEN NULL; END;
- IF NOT EXISTS(SELECT 1 FROM iam.user_auth_sessions WHERE tenant_id=a AND session_id=s2 AND device_registration_id IS NULL)
- OR NOT iam.record_synthetic_session_revocation(a,u,s)
- OR NOT EXISTS(SELECT 1 FROM iam.user_auth_sessions WHERE tenant_id=a AND session_id=s AND device_registration_id=d AND revocation_recorded_at IS NOT NULL)
- OR NOT EXISTS(SELECT 1 FROM iam.user_auth_sessions WHERE tenant_id=b AND session_id=s AND device_registration_id=d AND revocation_recorded_at IS NULL)
- THEN RAISE EXCEPTION 'FAIL optional binding, rollback or revocation isolation'; END IF;
+ IF NOT EXISTS(SELECT 1 FROM iam.user_auth_sessions WHERE tenant_id=a AND user_id=v AND session_id=s2 AND device_registration_id IS NULL)
+ THEN RAISE EXCEPTION 'FAIL optional device binding rollback'; END IF;
+ -- Execute the volatile mutation separately from snapshot-based read assertions.
+ IF NOT iam.record_synthetic_session_revocation(a,u,s)
+ THEN RAISE EXCEPTION 'FAIL first revocation transition'; END IF;
+ IF NOT EXISTS(SELECT 1 FROM iam.user_auth_sessions WHERE tenant_id=a AND user_id=u AND session_id=s AND device_registration_id=d AND revocation_recorded_at IS NOT NULL)
+ THEN RAISE EXCEPTION 'FAIL revoked session binding preservation'; END IF;
+ IF NOT EXISTS(SELECT 1 FROM iam.user_auth_sessions WHERE tenant_id=b AND user_id=u AND session_id=s AND device_registration_id=d AND revocation_recorded_at IS NULL)
+ THEN RAISE EXCEPTION 'FAIL independent tenant revocation isolation'; END IF;
  IF EXISTS(SELECT 1 FROM unnest(ARRAY['upc_runtime','upc_identity_writer','upc_platform_approver','upc_outbox_capture']) r(role_name)
  WHERE has_table_privilege(role_name,'iam.member_device_registrations','SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
  OR has_column_privilege(role_name,'iam.user_auth_sessions','device_registration_id','SELECT,INSERT,UPDATE,REFERENCES'))
