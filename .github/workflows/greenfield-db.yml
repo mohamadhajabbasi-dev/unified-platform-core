@@ -1477,12 +1477,14 @@ jobs:
           --health-retries 12
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
       - name: Validate migration IDs and matching SQL tests
         run: python3 db/check_migrations.py
       - name: Verify isolated tenant-scoped data-only restore rehearsal
         env:
           PG_CONTAINER: ${{ job.services.postgres.id }}
-        run: bash db/tests/recovery/tenant_restore_rehearsal.sh
+        run: bash db/ci/run_historical_restore_rehearsal.sh
 
 
   tenant-restore-writer-contention:
