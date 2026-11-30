@@ -52,6 +52,21 @@ SELECT conrelid::regclass,conname,pg_get_constraintdef(oid) FROM pg_constraint W
 SQL
 }
 snapshot_other > "$tmp/before"
+# PostgreSQL materializes a NULL table ACL on the first GRANT. Pin the
+# original NULL and derive its exact built-in default from the original owner.
+[[ "$(psql_ci -c "SELECT relacl IS NULL AND relrowsecurity AND relforcerowsecurity FROM pg_class WHERE oid='iam.memberships'::regclass")" == t ]]
+psql_ci -c "SELECT 'iam','memberships',acldefault('r',relowner),relrowsecurity,relforcerowsecurity FROM pg_class WHERE oid='iam.memberships'::regclass" > "$tmp/membership-default-acl"
+# Build the one allowed raw representation delta BEFORE fixture grants.
+python3 - "$tmp" <<'PY'
+import pathlib, sys
+p=pathlib.Path(sys.argv[1])
+before=(p/'before').read_bytes()
+old=b'iam|memberships||t|t\n'
+new=(p/'membership-default-acl').read_bytes()
+assert before.count(old)==1
+assert new.startswith(b'iam|memberships|{') and new.endswith(b'}|t|t\n') and new.count(b'\n')==1
+(p/'expected-after').write_bytes(before.replace(old,new,1))
+PY
 export_bundle() {
  local scope="$1"
  psql_ci <<SQL
@@ -302,10 +317,17 @@ REVOKE USAGE ON SCHEMA iam,platform FROM upc_multi_fixture_a,upc_multi_fixture_b
 DROP ROLE upc_multi_fixture_a,upc_multi_fixture_b;
 SQL
 snapshot_other > "$tmp/after"
-if ! cmp "$tmp/before" "$tmp/after"; then
- # Preserve the exact comparison as a hard gate. Emit only the synthetic
- # fixture's changed snapshot lines to identify the actual discrepancy.
- diff -u "$tmp/before" "$tmp/after" || true
+# No direct catalog updates: verify that the materialized ACL is EXACTLY
+# the built-in default, not any extra privilege, and RLS still enforced.
+[[ "$(psql_ci -c "SELECT relacl IS NOT NULL AND relacl=acldefault('r',relowner) AND relrowsecurity AND relforcerowsecurity FROM pg_class WHERE oid='iam.memberships'::regclass")" == t ]]
+[[ "$(psql_ci -c "SELECT count(*) FROM pg_roles WHERE rolname IN ('upc_multi_fixture_a','upc_multi_fixture_b')")" == 0 ]]
+echo 'Observed raw ACL representation delta (expected NULL to explicit default on iam.memberships only):'
+diff -u "$tmp/before" "$tmp/after" || [[ "$?" == 1 ]]
+# All bytes must match the precomputed expectation; no blanket ACL
+# normalization, exclusions, or tolerance of other differences.
+if ! cmp "$tmp/expected-after" "$tmp/after"; then
+ diff -u "$tmp/expected-after" "$tmp/after" || true
  exit 1
 fi
-echo 'PASS cleanup preserves all outside rows, constraints, functions, triggers and ACL/RLS; synthetic dormant metadata only, privileged bypass and real security-state restore remain open'
+echo 'PASS cleanup preserves all outside rows, constraints, functions, triggers and effective ACL/RLS; sole raw difference is exact owner default ACL on iam.memberships; fixture roles removed'
+echo 'Scope limit: synthetic dormant metadata only, privileged bypass and real security-state restore remain open'
