@@ -86,6 +86,9 @@ psql_ci <<SQL
 CREATE ROLE upc_multi_fixture_a LOGIN NOSUPERUSER NOBYPASSRLS;
 CREATE ROLE upc_multi_fixture_b LOGIN NOSUPERUSER NOBYPASSRLS;
 GRANT USAGE ON SCHEMA iam,platform TO upc_multi_fixture_a,upc_multi_fixture_b;
+-- The pre-existing PUBLIC membership RLS policy calls this function even
+-- for unmapped fixture principals; grant EXECUTE only for this test.
+GRANT EXECUTE ON FUNCTION iam.current_tenant_id() TO upc_multi_fixture_a,upc_multi_fixture_b;
 DO \$\$ DECLARE rel regclass; BEGIN
  FOREACH rel IN ARRAY ARRAY['iam.member_device_registrations'::regclass,'iam.oauth_clients'::regclass,'iam.user_auth_sessions'::regclass,'iam.memberships'::regclass,'platform.applications'::regclass] LOOP
  EXECUTE format('GRANT SELECT,INSERT,UPDATE,DELETE ON %s TO upc_multi_fixture_a,upc_multi_fixture_b',rel);
@@ -111,6 +114,7 @@ DO \$\$ DECLARE rel regclass; BEGIN
 END \$\$;
 SET SESSION AUTHORIZATION upc_multi_fixture_a;
 DO \$\$ BEGIN
+ IF iam.current_tenant_id() IS NOT NULL THEN RAISE EXCEPTION 'FAIL fixture mapped to runtime tenant'; END IF;
  IF (SELECT count(*) FROM iam.user_auth_sessions)<>1 OR (SELECT count(*) FROM iam.member_device_registrations)<>1 OR (SELECT count(*) FROM iam.oauth_clients)<>1
  OR (SELECT count(*) FROM iam.memberships)<>1 OR (SELECT count(*) FROM platform.applications)<>1 THEN RAISE EXCEPTION 'FAIL fixture visibility'; END IF;
 END \$\$;
@@ -293,6 +297,7 @@ DO $$ DECLARE rel regclass; BEGIN
  END LOOP;
 END $$;
 DROP FUNCTION iam.multi_fixture_guard();
+REVOKE EXECUTE ON FUNCTION iam.current_tenant_id() FROM upc_multi_fixture_a,upc_multi_fixture_b;
 REVOKE USAGE ON SCHEMA iam,platform FROM upc_multi_fixture_a,upc_multi_fixture_b;
 DROP ROLE upc_multi_fixture_a,upc_multi_fixture_b;
 SQL
