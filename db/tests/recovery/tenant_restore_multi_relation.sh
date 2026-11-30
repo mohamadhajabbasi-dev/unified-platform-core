@@ -302,5 +302,10 @@ REVOKE USAGE ON SCHEMA iam,platform FROM upc_multi_fixture_a,upc_multi_fixture_b
 DROP ROLE upc_multi_fixture_a,upc_multi_fixture_b;
 SQL
 snapshot_other > "$tmp/after"
-cmp "$tmp/before" "$tmp/after"
+if ! cmp "$tmp/before" "$tmp/after"; then
+ # Preserve the exact comparison as a hard gate. Emit only the synthetic
+ # fixture's changed snapshot lines to identify the actual discrepancy.
+ diff -u "$tmp/before" "$tmp/after" || true
+ exit 1
+fi
 echo 'PASS cleanup preserves all outside rows, constraints, functions, triggers and ACL/RLS; synthetic dormant metadata only, privileged bypass and real security-state restore remain open'
