@@ -179,10 +179,10 @@ SQL
  printf "DELETE FROM iam.user_auth_sessions WHERE tenant_id='%s';\n" "$a"
  if [[ "$mode" == fail ]]; then
  cat <<'SQL'
-DO $ BEGIN
+DO $fixture_injection$ BEGIN
  IF EXISTS(SELECT 1 FROM iam.user_auth_sessions WHERE tenant_id='a1840000-0000-0000-0000-000000000001') THEN RAISE EXCEPTION 'FAIL child delete'; END IF;
  RAISE EXCEPTION 'injected_after_child_delete' USING ERRCODE='P0001';
-END $;
+END $fixture_injection$;
 SQL
  fi
  cat <<SQL
@@ -204,8 +204,8 @@ done
 echo 'PASS wrong tenant, missing relation and invalid staged FK rejected before mutation'
 (cd "$tmp"; sha256sum -c original.sha256)
 if restore_sql "$tmp/original.json" fail | psql_ci -v VERBOSITY=verbose > "$tmp/fail.log" 2>&1; then echo 'FAIL injection did not fail'; exit 1; fi
-grep -q VALIDATED_FIXTURE_BEFORE_MUTATION "$tmp/fail.log"
-grep -q 'P0001:.*injected_after_child_delete' "$tmp/fail.log"
+grep -q VALIDATED_FIXTURE_BEFORE_MUTATION "$tmp/fail.log" || { cat "$tmp/fail.log"; exit 1; }
+grep -q 'P0001:.*injected_after_child_delete' "$tmp/fail.log" || { cat "$tmp/fail.log"; exit 1; }
 export_bundle "$a" > "$tmp/current.json"
 cmp "$tmp/diverged.json" "$tmp/current.json"
 export_bundle "$b" > "$tmp/b-current.json"
