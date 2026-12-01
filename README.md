@@ -1,7 +1,7 @@
 # Unified Platform Core — پلتفرم واحد چندمستاجری
 
 <!-- UPC_LATEST_CHECKPOINT -->
-> Latest checkpoint: 0114 BUILD-088 — VERIFIED PROTOTYPE on equivalent main successor f5344080a1b25eaae904e4e474e2a3fb426e5ef9; PR #62 merge 63f5ce1931b576e661f622e6e68aa7f6b8c5e7bc, branch/PR/equivalent-main 65/65 SUCCESS each; main run 46677595668; 114 pairs, 127 tables, 137 distinct Foundation PASS (138 lines); coverage 23/26/8. Original merge push absent; exact executable equivalence checked. No production.
+> Latest checkpoint: 0115 BUILD-089 / PR #63 MERGED at ea300de8ea0627472bea544855fcaa4aee354dae; exact main CI 46691817403 PENDING; branch/PR 66/66 each, tested tree confirmed; 0114 remains last main-verified migration until main CI passes. Coverage 23/26/8. No production.
 <!-- /UPC_LATEST_CHECKPOINT -->
 
 
@@ -410,3 +410,6 @@
 
 ## VERIFY-088-MAIN / 2026-12-01 — 0114 BUILD-088 — VERIFIED PROTOTYPE on equivalent main successor f5344080a1b25eaae904e4e474e2a3fb426e5ef9; PR #62 merge 63f5ce1931b576e661f622e6e68aa7f6b8c5e7bc, branch/PR/equivalent-main 65/65 SUCCESS each; main run 46677595668; 114 pairs, 127 tables, 137 distinct Foundation PASS (138 lines); coverage 23/26/8. Original merge push absent; exact executable equivalence checked. No production.
 - Run 46677595668 completed success on exact successor f5344080a1b25eaae904e4e474e2a3fb426e5ef9, all 65 jobs. Foundation 142749671803: 138 PASS lines, 137 distinct, 114 pairs, 127 measured tables. Account hierarchy upgrade 142749673575: 2 PASS, prior committed accounts/journal/balance/audit/ACL/RLS and posting functions retained; actual COMMIT/ROLLBACK graph waits and independent tenant. COGS 142749671036: 24 races; mandatory writer 142749671640: 6 PASS; atomic outbox/inbox 142749672029: 5 PASS; restore 142749672046: 7 PASS; content assets 142749672293: 5 PASS. Original merge SHA still no run; successor differs by one YAML comment and documentation, exact workflow bytes otherwise equal, no db changes. Treat equivalent main gate as technical verification, not claim of original SHA run. No final financial policy. Account hierarchy optional same-type/currency only; no rollup, historical classification, leaf-only posting or financial statement. Coverage counts unchanged. Next review independent business/financial gap before allocating 0115; no production/legacy access. Historical prose review incomplete.
+
+
+> Latest checkpoint: 0115 BUILD-089 / PR #63 MERGED at ea300de8ea0627472bea544855fcaa4aee354dae; exact main CI 46691817403 PENDING; branch/PR 66/66 each, tested tree confirmed; 0114 remains last main-verified migration until main CI passes. Coverage 23/26/8. No production.
