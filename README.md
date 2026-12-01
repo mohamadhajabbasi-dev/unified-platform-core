@@ -1,7 +1,7 @@
 # Unified Platform Core — پلتفرم واحد چندمستاجری
 
 <!-- UPC_LATEST_CHECKPOINT -->
-> Latest checkpoint: 0115 BUILD-089 / PR #63 MERGED at ea300de8ea0627472bea544855fcaa4aee354dae; exact main CI 46691817403 PENDING; branch/PR 66/66 each, tested tree confirmed; 0114 remains last main-verified migration until main CI passes. Coverage 23/26/8. No production.
+> Latest checkpoint: 0115 BUILD-089 VERIFIED PROTOTYPE — PR #63 merge ea300de8ea0627472bea544855fcaa4aee354dae, tested tree d9f68139bfaae17db08fe30af842eca335a1cc47; exact main 46691817403 66/66 SUCCESS; 115 pairs, 127 tables, 138 distinct Foundation PASS (139 lines); coverage 23/26/8. Treasury gap review started. No production.
 <!-- /UPC_LATEST_CHECKPOINT -->
 
 
@@ -413,3 +413,6 @@
 
 
 > Latest checkpoint: 0115 BUILD-089 / PR #63 MERGED at ea300de8ea0627472bea544855fcaa4aee354dae; exact main CI 46691817403 PENDING; branch/PR 66/66 each, tested tree confirmed; 0114 remains last main-verified migration until main CI passes. Coverage 23/26/8. No production.
+
+
+> Latest checkpoint: 0115 BUILD-089 VERIFIED PROTOTYPE — PR #63 merge ea300de8ea0627472bea544855fcaa4aee354dae, tested tree d9f68139bfaae17db08fe30af842eca335a1cc47; exact main 46691817403 66/66 SUCCESS; 115 pairs, 127 tables, 138 distinct Foundation PASS (139 lines); coverage 23/26/8. Treasury gap review started. No production.
