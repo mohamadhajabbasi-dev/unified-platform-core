@@ -1,3 +1,4 @@
+# CI-GATE-088: retrigger independent main verification; workflow semantics unchanged.
 name: Greenfield PostgreSQL tests
 on:
   push:
