@@ -76,6 +76,11 @@ jobs:
           PG_CONTAINER: ${{ job.services.postgres.id }}
         run: bash db/tests/concurrency/supplier_settlement.sh
 
+      - name: Rehearse read-only synthetic bank statement reconciliation
+        env:
+          PG_CONTAINER: ${{ job.services.postgres.id }}
+        run: bash db/tests/finance/supplier_bank_reconciliation.sh
+
       - name: Run concurrent transfer acceptance test
         env:
           PG_CONTAINER: ${{ job.services.postgres.id }}
