@@ -1770,4 +1770,4 @@ jobs:
       - name: Verify counterparty authorization after real advisory waits
         env:
           PG_CONTAINER: ${{ job.services.postgres.id }}
-        run: bash db/ci/apply_migrations.sh && bash db/tests/concurrency/counterparty_authorization.sh
+        run: bash db/tests/upgrade/0118_counterparty_post_lock_authorization.sh
