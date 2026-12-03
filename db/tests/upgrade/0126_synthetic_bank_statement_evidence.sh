@@ -36,7 +36,13 @@ SELECT format('SELECT %L,COALESCE(jsonb_agg(to_jsonb(t) ORDER BY to_jsonb(t)::te
  ORDER BY schemaname,tablename
 \gexec
 SELECT permission_key,description FROM iam.permissions WHERE permission_key NOT IN ('finance.bank_statements.read','finance.bank_statements.write') ORDER BY permission_key;
-SELECT n.nspname,p.proname,pg_get_function_identity_arguments(p.oid),p.oid,p.proowner,p.proacl,p.prosecdef,p.provolatile,p.proconfig,pg_get_functiondef(p.oid)
+-- Normalize only the four explicitly expected owner-issued dependency ACL items.
+SELECT n.nspname,p.proname,pg_get_function_identity_arguments(p.oid),p.oid,p.proowner,
+ CASE WHEN (n.nspname,p.proname,pg_get_function_identity_arguments(p.oid)) IN
+ (('iam','current_tenant_id',''),('iam','current_user_id',''),('iam','has_permission','p_permission text'),('platform','module_enabled','p_module_key text'))
+ THEN array_remove(p.proacl,format('upc_bank_statement_executor=X/%I',pg_get_userbyid(p.proowner))::aclitem)
+ ELSE p.proacl END,
+ p.prosecdef,p.provolatile,p.proconfig,pg_get_functiondef(p.oid)
  FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
  WHERE n.nspname IN ('core','iam','crm','catalog','inventory','sales','finance','platform','ops','content','analytics','hr','procurement','web') AND p.prokind='f'
  AND (n.nspname,p.proname) NOT IN (('ops','record_synthetic_bank_statement_line'),('finance','require_synthetic_statement_write'),('finance','register_synthetic_bank_statement_line'),('finance','inspect_synthetic_statement_candidates'))
@@ -61,8 +67,28 @@ SELECT r.rolname,a.attname,has_column_privilege(r.rolname,'finance.bank_accounts
  AND a.attrelid='finance.bank_accounts'::regclass AND a.attnum>0 AND NOT a.attisdropped ORDER BY r.rolname,a.attname;
 SQL
 }
+# The new role cannot have historical grants before this migration.
+[[ "$(psql_ci -c "SELECT NOT EXISTS(SELECT 1 FROM pg_roles WHERE rolname='upc_bank_statement_executor')")" == t ]]
 snapshot_upgrade >"$tmp/before"
 psql_ci < db/migrations/0126_synthetic_bank_statement_evidence.sql
+# Independently verify the precise ACL delta; normalization alone is not sufficient.
+psql_ci <<'SQL'
+DO $$ BEGIN
+ IF (SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
+ CROSS JOIN LATERAL aclexplode(p.proacl) a
+ WHERE n.nspname IN ('core','iam','crm','catalog','inventory','sales','finance','platform','ops','content','analytics','hr','procurement','web')
+ AND (n.nspname,p.proname) NOT IN (('ops','record_synthetic_bank_statement_line'),('finance','require_synthetic_statement_write'),('finance','register_synthetic_bank_statement_line'),('finance','inspect_synthetic_statement_candidates'))
+ AND a.grantee='upc_bank_statement_executor'::regrole)<>4
+ OR (SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
+ CROSS JOIN LATERAL aclexplode(p.proacl) a
+ WHERE (n.nspname,p.proname,pg_get_function_identity_arguments(p.oid)) IN
+ (('iam','current_tenant_id',''),('iam','current_user_id',''),('iam','has_permission','p_permission text'),('platform','module_enabled','p_module_key text'))
+ AND a.grantee='upc_bank_statement_executor'::regrole AND a.grantor=p.proowner
+ AND a.privilege_type='EXECUTE' AND NOT a.is_grantable)<>4
+ THEN RAISE EXCEPTION 'FAIL unexpected historical function dependency ACL delta'; END IF;
+END $$;
+SQL
+echo 'PASS exactly four expected owner-issued function EXECUTE dependency grants, no grant option or other historical function grant'
 snapshot_upgrade >"$tmp/after"
 if ! cmp "$tmp/before" "$tmp/after"; then
  echo 'FAIL 0126 upgrade snapshot mismatch; synthetic diagnostic delta follows'
