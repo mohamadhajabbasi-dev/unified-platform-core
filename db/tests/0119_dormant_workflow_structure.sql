@@ -30,7 +30,7 @@ DO $$
 DECLARE a uuid:='a1190000-0000-0000-0000-000000000001'; b uuid:='a1190000-0000-0000-0000-000000000002';
  w uuid:='d1190000-0000-0000-0000-000000000001'; bw uuid:='d1190000-0000-0000-0000-000000000002'; prior jsonb;
 BEGIN
- SELECT jsonb_agg(to_jsonb(d) ORDER BY tenant_id,workflow_id) INTO prior FROM ops.workflow_definitions WHERE tenant_id IN(a,b);
+ SELECT jsonb_agg(to_jsonb(d) ORDER BY tenant_id,workflow_id) INTO prior FROM ops.workflow_definitions d WHERE tenant_id IN(a,b);
  INSERT INTO ops.workflow_versions(tenant_id,workflow_id,version_no) VALUES(a,w,1),(a,w,2),(b,w,1),(b,bw,1);
  INSERT INTO ops.workflow_steps(tenant_id,workflow_id,version_no,step_key,layout_ordinal) VALUES
  (a,w,1,'review',1),(a,w,1,'finish',2),(a,w,2,'review',2),(a,w,2,'finish',1),(b,w,1,'review',1);
