@@ -64,7 +64,11 @@ SQL
 snapshot_upgrade >"$tmp/before"
 psql_ci < db/migrations/0126_synthetic_bank_statement_evidence.sql
 snapshot_upgrade >"$tmp/after"
-cmp "$tmp/before" "$tmp/after"
+if ! cmp "$tmp/before" "$tmp/after"; then
+ echo 'FAIL 0126 upgrade snapshot mismatch; synthetic diagnostic delta follows'
+ diff -U 1 "$tmp/before" "$tmp/after" | cut -c 1-3000 | head -n 100 || true
+ exit 1
+fi
 [[ "$(psql_ci -c "SELECT count(*)=0 FROM finance.bank_statement_lines")" == t ]]
 [[ "$(psql_ci -c "SELECT count(*)=2 FROM iam.permissions WHERE permission_key IN ('finance.bank_statements.read','finance.bank_statements.write')")" == t ]]
 [[ "$(psql_ci -c "SELECT count(*)=0 FROM iam.role_grants WHERE permission_key IN ('finance.bank_statements.read','finance.bank_statements.write')")" == t ]]

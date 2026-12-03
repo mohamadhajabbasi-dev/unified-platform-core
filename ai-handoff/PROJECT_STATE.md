@@ -1,7 +1,7 @@
 # PROJECT_STATE — وضعیت واقعی پروژه
 
 <!-- UPC_LATEST_CHECKPOINT -->
-> Latest checkpoint: FIX-100-FIXTURE-02 — initial 0126 CI 75/77, corrected fixture assertion delimiters; exact branch CI pending; main VERIFIED 0125. No production.
+> Latest checkpoint: DIAG-100-SNAPSHOT-01 — 0126 foundation PASS; upgrade snapshot mismatch, strict diagnostic candidate pending CI; main VERIFIED 0125. No production.
 <!-- /UPC_LATEST_CHECKPOINT -->
 
 
@@ -1569,3 +1569,8 @@ Next: REVIEW-029A — core dependency design for tenant business locations and s
 
 ## FIX-100-FIXTURE-02 — 2026-12-03 — UNVERIFIED / EXACT CI PENDING
 - Immediate post-push read-back of f4fd7a3cca284cb401ddb50b155ffe91e65b80e2 (tree 57d81f64cc76f92b0bfdd5ec172e8b58999412f8) confirmed only fixture and four handoff files changed, main unchanged; push run 47143575016 queued at inspection. Diff exposed a single-dollar delimiter in new fixture assertion caused by string replacement escaping. Corrected both delimiters to literal double dollars before any PR or merge; all original test text after shared boundary unchanged. No historical changes or control weakening. Prior run remains recorded; do not treat it as verification of corrected HEAD. Next: independently inspect exact new HEAD and all 77 jobs/logs before PR; no production or legacy access.
+
+
+## DIAG-100-SNAPSHOT-01 — 2026-12-03 — UNVERIFIED / UPGRADE_SNAPSHOT_MISMATCH
+- Exact candidate 753139e72140a3017b0cad0d68d448d6bb976c8f, tree c78b8227310bdfa4cb8c68188680f95efef6389f; main still eaaeab44f8583d75e749f39cf7e985d741d54383 (0125 verified). Push run 47143799951: 77 jobs checked, observed 74 success, 1 failure, 2 in progress. Foundation 144386174761 SUCCESS: 126 contiguous pairs and explicit PASS 0126 synthetic statement evidence (ACL/RLS, replay, candidate inspection, rollback, independent tenants, unchanged journal/payables). Thus prior fixture failure is resolved in foundation. COGS 144386174277 success. Upgrade 144386184075 failed after committed fixture and migration application at `cmp before after`: char 242523, line 3091; exit 1. No detailed delta in original log; root cause not yet established, no security defect inferred.
+- Added fail-closed bounded unified diff diagnostics only to new unmerged 0126 upgrade snapshot comparison; still exits 1 on any mismatch, no exclusion, no SQL migration or historical test change. Synthetic CI only. Handoff updated; no production/legacy access. Next inspect exact diagnostic run, identify precise unexpected delta, correct only demonstrated root cause, rerun full 77-job gate and inspect required logs before PR/merge. 0126 remains UNVERIFIED; matrix 23/27/7 unchanged. Rollback by forward correction on unmerged branch.
