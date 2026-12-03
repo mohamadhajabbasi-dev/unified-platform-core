@@ -9,6 +9,7 @@ trap 'rm -rf "$tmp"' EXIT
 [[ "$(psql_ci -c "SELECT current_database()='upc_greenfield_test' AND to_regclass('core.tenants') IS NULL")" == t ]]
 n=0
 for migration in db/migrations/*.sql; do
+ [[ "$(basename "$migration")" == 0124_* ]] && break
  psql_ci < "$migration"
  n=$((n+1))
 done
@@ -188,6 +189,63 @@ $denied" >"$tmp/conflict-$op" 2>&1; then echo "INVALID FIXTURE: incompatible lif
  cmp "$tmp/replay-$op.before" "$tmp/replay-$op.after"
 done
 echo 'PASS receipt/cancellation positive controls: rollback, exact replay, wrapper delegation and lifecycle exclusion'
+# Populate committed A and B receipt/cancel facts before applying the forward migration.
+for side in a b; do
+ for op in cancel receipt; do
+  po=$(purchase "$side" "upgrade-$op")
+  if [[ "$op" == cancel ]]; then stmt="SELECT procurement.cancel_purchase('$po');"; else stmt=$(receipt_sql "$side" "$po" upgrade); fi
+  id=$(runtime "upc_rec_auth_$side" "$stmt")
+  [[ "$id" =~ ^[0-9a-f-]{36}$ ]]
+  verify_purchase "$side" "$op" "$id" "$po"
+  printf '%s\n' "$stmt" > "$tmp/upgrade-$side-$op.stmt"
+  printf '%s\n' "$id" > "$tmp/upgrade-$side-$op.id"
+ done
+done
+# A already has one positive cancellation and one positive receipt; B has one of each.
+[[ "$(psql_ci -c "SELECT count(*) FROM procurement.purchase_orders WHERE tenant_id IN ('$a','$b')")" == 6 ]]
+[[ "$(psql_ci -c "SELECT count(*) FROM procurement.purchase_orders WHERE tenant_id IN ('$a','$b') AND cancelled_at IS NOT NULL")" == 3 ]]
+[[ "$(psql_ci -c "SELECT count(*) FROM procurement.goods_receipts WHERE tenant_id IN ('$a','$b')")" == 3 ]]
+[[ "$(psql_ci -c "SELECT count(*) FROM procurement.receipt_items WHERE tenant_id IN ('$a','$b')")" == 3 ]]
+[[ "$(psql_ci -c "SELECT count(*) FROM inventory.stock_ledger WHERE tenant_id IN ('$a','$b')")" == 3 ]]
+snapshot_upgrade() {
+ psql_ci <<'SQL'
+SELECT format('SELECT %L,COALESCE(jsonb_agg(to_jsonb(t) ORDER BY to_jsonb(t)::text),''[]''::jsonb) FROM %I.%I t;',schemaname||'.'||tablename,schemaname,tablename)
+ FROM pg_tables WHERE schemaname IN ('core','iam','crm','catalog','inventory','sales','finance','platform','ops','content','analytics','hr','procurement','web')
+ ORDER BY schemaname,tablename
+\gexec
+SELECT n.nspname,p.proname,pg_get_function_identity_arguments(p.oid),p.oid,p.proowner,p.proacl,p.prosecdef,p.provolatile,p.proconfig,p.prorettype,
+ CASE WHEN p.oid IN ('procurement.cancel_purchase(uuid)'::regprocedure,'procurement.receive_purchase_allocated(uuid,text,text,jsonb)'::regprocedure) THEN '[target body]' ELSE pg_get_functiondef(p.oid) END
+ FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
+ WHERE n.nspname IN ('core','iam','crm','catalog','inventory','sales','finance','platform','ops','content','analytics','hr','procurement','web') AND p.prokind='f'
+ ORDER BY n.nspname,p.proname,pg_get_function_identity_arguments(p.oid);
+SELECT n.nspname,c.relname,c.oid,c.relowner,c.relacl,c.relrowsecurity,c.relforcerowsecurity
+ FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+ WHERE n.nspname IN ('core','iam','crm','catalog','inventory','sales','finance','platform','ops','content','analytics','hr','procurement','web') AND c.relkind IN ('r','p','v','m')
+ ORDER BY n.nspname,c.relname;
+SELECT schemaname,tablename,policyname,permissive,roles,cmd,qual,with_check FROM pg_policies ORDER BY schemaname,tablename,policyname;
+SELECT n.nspname,c.relname,k.conname,pg_get_constraintdef(k.oid) FROM pg_constraint k JOIN pg_class c ON c.oid=k.conrelid JOIN pg_namespace n ON n.oid=c.relnamespace
+ WHERE n.nspname IN ('core','iam','crm','catalog','inventory','sales','finance','platform','ops','content','analytics','hr','procurement','web') ORDER BY n.nspname,c.relname,k.conname;
+SELECT schemaname,tablename,indexname,indexdef FROM pg_indexes WHERE schemaname IN ('core','iam','crm','catalog','inventory','sales','finance','platform','ops','content','analytics','hr','procurement','web') ORDER BY schemaname,tablename,indexname;
+SELECT n.nspname,c.relname,t.tgname,pg_get_triggerdef(t.oid),t.tgenabled FROM pg_trigger t JOIN pg_class c ON c.oid=t.tgrelid JOIN pg_namespace n ON n.oid=c.relnamespace
+ WHERE NOT t.tgisinternal AND n.nspname IN ('core','iam','crm','catalog','inventory','sales','finance','platform','ops','content','analytics','hr','procurement','web') ORDER BY n.nspname,c.relname,t.tgname;
+SQL
+}
+
+
+snapshot_upgrade > "$tmp/upgrade.before"
+psql_ci < db/migrations/0124_procurement_receipt_post_lock_authorization.sql
+snapshot_upgrade > "$tmp/upgrade.after"
+cmp "$tmp/upgrade.before" "$tmp/upgrade.after"
+source_check 124
+for side in a b; do
+ for op in cancel receipt; do
+  [[ "$(runtime "upc_rec_auth_$side" "$(cat "$tmp/upgrade-$side-$op.stmt")")" == "$(cat "$tmp/upgrade-$side-$op.id")" ]]
+ done
+done
+snapshot_upgrade > "$tmp/upgrade.replay"
+cmp "$tmp/upgrade.after" "$tmp/upgrade.replay"
+echo 'PASS committed 0124 upgrade: six populated purchases, three cancellations, three receipts/items/stock movements, prior fixture rows, other functions, target identity/ACL and RLS preserved'
+
 failures=0
 completed=0
 race() {
