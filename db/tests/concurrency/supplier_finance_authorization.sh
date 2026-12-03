@@ -241,7 +241,7 @@ SELECT format('SELECT %L,COALESCE(jsonb_agg(to_jsonb(t) ORDER BY to_jsonb(t)::te
  ORDER BY schemaname,tablename
 \gexec
 SELECT n.nspname,p.proname,pg_get_function_identity_arguments(p.oid),p.oid,p.proowner,p.proacl,p.prosecdef,p.provolatile,p.proconfig,p.prorettype,
- CASE WHEN p.oid IN ('finance.record_supplier_invoice(uuid,text,date,date,numeric,text,bytea,uuid,uuid)'::regprocedure,'finance.record_supplier_settlement(uuid,text,text,numeric,text,timestamptz,bytea,uuid)'::regprocedure) THEN '[target body]' ELSE pg_get_functiondef(p.oid) END
+ CASE WHEN p.oid IN ('finance.record_supplier_invoice(uuid,text,date,date,numeric,text,bytea,uuid,uuid)'::regprocedure,'finance.record_supplier_settlement(uuid,text,text,text,numeric,text,timestamptz,bytea,uuid)'::regprocedure) THEN '[target body]' ELSE pg_get_functiondef(p.oid) END
  FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
  WHERE n.nspname IN ('core','iam','crm','catalog','inventory','sales','finance','platform','ops','content','analytics','hr','procurement','web') AND p.prokind='f'
  ORDER BY n.nspname,p.proname,pg_get_function_identity_arguments(p.oid);
