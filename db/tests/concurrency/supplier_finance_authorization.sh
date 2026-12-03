@@ -9,12 +9,14 @@ trap 'rm -rf "$tmp"' EXIT
 [[ "$(psql_ci -c "SELECT current_database()='upc_greenfield_test' AND to_regclass('core.tenants') IS NULL")" == t ]]
 n=0
 for migration in db/migrations/*.sql; do
+ [[ "$(basename "$migration")" == 0123_* ]] && break
  psql_ci < "$migration"
  n=$((n+1))
 done
 [[ "$n" == 122 ]]
 # Compare actual deployed bodies against the last source definition across ALL migrations.
-python3 - "$PG_CONTAINER" <<'PY'
+source_check() {
+python3 - "$PG_CONTAINER" "$1" <<'PY'
 import pathlib, re, subprocess, sys
 targets = {
  "record_supplier_invoice": "finance.record_supplier_invoice(uuid,text,date,date,numeric,text,bytea,uuid,uuid)",
@@ -24,13 +26,16 @@ def query(sql):
     return subprocess.check_output(["docker","exec",sys.argv[1],"psql","-X","-qAt","-U","postgres","-d","upc_greenfield_test","-v","ON_ERROR_STOP=1","-c",sql], text=True).strip()
 for name, signature in targets.items():
     pattern = re.compile(r"\bCREATE\s+(?:OR\s+REPLACE\s+)?FUNCTION\s+finance\."+name+r"\s*\(.*?\bAS\s+(\$[A-Za-z_0-9]*\$)(.*?)\1", re.I|re.S)
-    matches = [(p.name,m.group(2)) for p in sorted(pathlib.Path("db/migrations").glob("*.sql")) for m in pattern.finditer(p.read_text())]
+    matches = [(p.name,m.group(2)) for p in sorted(pathlib.Path("db/migrations").glob("*.sql")) if int(p.name[:4]) <= int(sys.argv[2]) for m in pattern.finditer(p.read_text())]
     assert matches, name
     body = bytes.fromhex(query("SELECT encode(convert_to(prosrc,'UTF8'),'hex') FROM pg_proc WHERE oid='"+signature+"'::regprocedure")).decode()
     assert body.strip() == matches[-1][1].strip(), (name,"deployed body differs from final matched source")
     assert query("SELECT count(*) FROM pg_proc WHERE pronamespace='finance'::regnamespace AND proname='"+name+"'") == "1", (name,"unexpected overload")
     print("SOURCE CHECK", signature, [p for p,_ in matches])
 PY
+
+}
+source_check 122
 psql_ci <<'SQL'
 SELECT pg_get_functiondef(oid),proowner::regrole,proacl,prosecdef,provolatile,proconfig FROM pg_proc WHERE oid IN (
  'finance.record_supplier_invoice(uuid,text,date,date,numeric,text,bytea,uuid,uuid)'::regprocedure,
@@ -218,6 +223,54 @@ grep -Fq '23514:' "$tmp/overpay"
 facts "$a" > "$tmp/replay.after"
 cmp "$tmp/replay.before" "$tmp/replay.after"
 echo 'PASS supplier finance positive controls: rollback, exact replay, balanced journal and overpayment rejection'
+# Apply forward correction over committed nonempty supplier facts in BOTH tenants.
+po_b_upgrade=$(purchase b upgrade-b)
+inv_b_upgrade=$(invoice_sql b "$po_b_upgrade" UPGRADE-B)
+iid_b_upgrade=$(runtime upc_fin_invoice_b "$inv_b_upgrade")
+pay_b_upgrade=$(settlement_sql b "$iid_b_upgrade" UPGRADE-B 50)
+sid_b_upgrade=$(runtime upc_fin_payment_b "$pay_b_upgrade")
+verify_financial b invoice "$iid_b_upgrade"
+verify_financial b settlement "$sid_b_upgrade"
+[[ "$(psql_ci -c "SELECT count(*) FROM finance.supplier_invoices WHERE tenant_id IN ('$a','$b')")" == 2 ]]
+[[ "$(psql_ci -c "SELECT count(*) FROM finance.supplier_settlements WHERE tenant_id IN ('$a','$b')")" == 2 ]]
+[[ "$(psql_ci -c "SELECT count(*) FROM finance.journal_entries WHERE tenant_id IN ('$a','$b')")" == 4 ]]
+snapshot_upgrade() {
+ psql_ci <<'SQL'
+SELECT format('SELECT %L,COALESCE(jsonb_agg(to_jsonb(t) ORDER BY to_jsonb(t)::text),''[]''::jsonb) FROM %I.%I t;',schemaname||'.'||tablename,schemaname,tablename)
+ FROM pg_tables WHERE schemaname IN ('core','iam','crm','catalog','inventory','sales','finance','platform','ops','content','analytics','hr','procurement','web')
+ ORDER BY schemaname,tablename
+\gexec
+SELECT n.nspname,p.proname,pg_get_function_identity_arguments(p.oid),p.oid,p.proowner,p.proacl,p.prosecdef,p.provolatile,p.proconfig,p.prorettype,
+ CASE WHEN p.oid IN ('finance.record_supplier_invoice(uuid,text,date,date,numeric,text,bytea,uuid,uuid)'::regprocedure,'finance.record_supplier_settlement(uuid,text,text,numeric,text,timestamptz,bytea,uuid)'::regprocedure) THEN '[target body]' ELSE pg_get_functiondef(p.oid) END
+ FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
+ WHERE n.nspname IN ('core','iam','crm','catalog','inventory','sales','finance','platform','ops','content','analytics','hr','procurement','web') AND p.prokind='f'
+ ORDER BY n.nspname,p.proname,pg_get_function_identity_arguments(p.oid);
+SELECT n.nspname,c.relname,c.oid,c.relowner,c.relacl,c.relrowsecurity,c.relforcerowsecurity
+ FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+ WHERE n.nspname IN ('core','iam','crm','catalog','inventory','sales','finance','platform','ops','content','analytics','hr','procurement','web') AND c.relkind IN ('r','p','v','m')
+ ORDER BY n.nspname,c.relname;
+SELECT schemaname,tablename,policyname,permissive,roles,cmd,qual,with_check FROM pg_policies ORDER BY schemaname,tablename,policyname;
+SELECT n.nspname,c.relname,k.conname,pg_get_constraintdef(k.oid) FROM pg_constraint k JOIN pg_class c ON c.oid=k.conrelid JOIN pg_namespace n ON n.oid=c.relnamespace
+ WHERE n.nspname IN ('core','iam','crm','catalog','inventory','sales','finance','platform','ops','content','analytics','hr','procurement','web') ORDER BY n.nspname,c.relname,k.conname;
+SELECT schemaname,tablename,indexname,indexdef FROM pg_indexes WHERE schemaname IN ('core','iam','crm','catalog','inventory','sales','finance','platform','ops','content','analytics','hr','procurement','web') ORDER BY schemaname,tablename,indexname;
+SELECT n.nspname,c.relname,t.tgname,pg_get_triggerdef(t.oid),t.tgenabled FROM pg_trigger t JOIN pg_class c ON c.oid=t.tgrelid JOIN pg_namespace n ON n.oid=c.relnamespace
+ WHERE NOT t.tgisinternal AND n.nspname IN ('core','iam','crm','catalog','inventory','sales','finance','platform','ops','content','analytics','hr','procurement','web') ORDER BY n.nspname,c.relname,t.tgname;
+SQL
+}
+
+snapshot_upgrade > "$tmp/upgrade.before"
+psql_ci < db/migrations/0123_supplier_finance_post_lock_authorization.sql
+snapshot_upgrade > "$tmp/upgrade.after"
+cmp "$tmp/upgrade.before" "$tmp/upgrade.after"
+source_check 123
+[[ "$(runtime upc_fin_invoice_a "$inv_stmt")" == "$iid" ]]
+[[ "$(runtime upc_fin_payment_a "$pay_stmt")" == "$sid" ]]
+[[ "$(runtime upc_fin_invoice_b "$inv_b_upgrade")" == "$iid_b_upgrade" ]]
+[[ "$(runtime upc_fin_payment_b "$pay_b_upgrade")" == "$sid_b_upgrade" ]]
+snapshot_upgrade > "$tmp/upgrade.replay"
+cmp "$tmp/upgrade.after" "$tmp/upgrade.replay"
+echo 'PASS committed 0123 upgrade: two populated invoices and settlements, four journals, all prior fixture rows, other functions, target identity/ACL and RLS preserved'
+
 failures=0
 completed=0
 race() {
