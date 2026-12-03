@@ -110,6 +110,44 @@ runtime upc_buy_auth_a "BEGIN; $(issue auth-rollback a) ROLLBACK;" >/dev/null
 facts > "$tmp/rollback.after"
 cmp "$tmp/rollback.before" "$tmp/rollback.after"
 echo 'PASS purchase authorization positive controls: exact replay and rollback under ordinary runtime'
+
+# Apply the forward-only correction over committed, nonempty 0121 facts.
+# Preserve original diagnostic assertions below verbatim.
+b_before=$(runtime upc_buy_auth_b "$(issue auth-upgrade-b b)")
+[[ "$b_before" =~ ^[0-9a-f-]{36}$ ]]
+[[ "$(psql_ci -c "SELECT count(*) FROM procurement.purchase_orders WHERE tenant_id IN ('$a','$b')")" == 2 ]]
+[[ "$(psql_ci -c "SELECT count(*) FROM procurement.purchase_items WHERE tenant_id IN ('$a','$b')")" == 2 ]]
+snapshot_upgrade() {
+ psql_ci <<'SQL'
+SELECT format('SELECT %L,COALESCE(jsonb_agg(to_jsonb(t) ORDER BY to_jsonb(t)::text),''[]''::jsonb) FROM %I.%I t;',schemaname||'.'||tablename,schemaname,tablename)
+ FROM pg_tables WHERE schemaname IN ('core','iam','crm','catalog','inventory','sales','finance','platform','ops','content','analytics','hr','procurement','web')
+ ORDER BY schemaname,tablename
+\gexec
+SELECT n.nspname,p.proname,pg_get_function_identity_arguments(p.oid),p.oid,p.proowner,p.proacl,p.prosecdef,p.provolatile,p.proconfig,p.prorettype,
+ CASE WHEN p.oid='procurement.issue_purchase(text,uuid,uuid,text,jsonb)'::regprocedure THEN '[target body]' ELSE pg_get_functiondef(p.oid) END
+ FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
+ WHERE n.nspname IN ('core','iam','crm','catalog','inventory','sales','finance','platform','ops','content','analytics','hr','procurement','web') AND p.prokind='f'
+ ORDER BY n.nspname,p.proname,pg_get_function_identity_arguments(p.oid);
+SELECT n.nspname,c.relname,c.oid,c.relowner,c.relacl,c.relrowsecurity,c.relforcerowsecurity
+ FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+ WHERE n.nspname IN ('core','iam','crm','catalog','inventory','sales','finance','platform','ops','content','analytics','hr','procurement','web') AND c.relkind IN ('r','p','v','m')
+ ORDER BY n.nspname,c.relname;
+SELECT schemaname,tablename,policyname,permissive,roles,cmd,qual,with_check FROM pg_policies ORDER BY schemaname,tablename,policyname;
+SELECT n.nspname,c.relname,k.conname,pg_get_constraintdef(k.oid) FROM pg_constraint k JOIN pg_class c ON c.oid=k.conrelid JOIN pg_namespace n ON n.oid=c.relnamespace
+ WHERE n.nspname IN ('core','iam','crm','catalog','inventory','sales','finance','platform','ops','content','analytics','hr','procurement','web') ORDER BY n.nspname,c.relname,k.conname;
+SELECT schemaname,tablename,indexname,indexdef FROM pg_indexes WHERE schemaname IN ('core','iam','crm','catalog','inventory','sales','finance','platform','ops','content','analytics','hr','procurement','web') ORDER BY schemaname,tablename,indexname;
+SELECT n.nspname,c.relname,t.tgname,pg_get_triggerdef(t.oid),t.tgenabled FROM pg_trigger t JOIN pg_class c ON c.oid=t.tgrelid JOIN pg_namespace n ON n.oid=c.relnamespace
+ WHERE NOT t.tgisinternal AND n.nspname IN ('core','iam','crm','catalog','inventory','sales','finance','platform','ops','content','analytics','hr','procurement','web') ORDER BY n.nspname,c.relname,t.tgname;
+SQL
+}
+snapshot_upgrade > "$tmp/upgrade.before"
+psql_ci < db/migrations/0122_purchase_post_lock_authorization.sql
+snapshot_upgrade > "$tmp/upgrade.after"
+cmp "$tmp/upgrade.before" "$tmp/upgrade.after"
+psql_ci -c "SELECT pg_get_functiondef('procurement.issue_purchase(text,uuid,uuid,text,jsonb)'::regprocedure)"
+[[ "$(runtime upc_buy_auth_a "$replay_sql")" == "$replay" ]]
+[[ "$(runtime upc_buy_auth_b "$(issue auth-upgrade-b b)")" == "$b_before" ]]
+echo 'PASS committed 0122 upgrade: two existing purchases/items/parties, previous rows, constraints/indexes/triggers, other functions, target identity/ACL and RLS preserved'
 failures=0
 completed=0
 race() {
