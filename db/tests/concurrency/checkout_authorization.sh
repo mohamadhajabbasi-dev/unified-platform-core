@@ -31,6 +31,35 @@ SET SESSION AUTHORIZATION upc_sale_b;
 SELECT inventory.adjust_stock('a4000000-0000-0000-0000-000000000002','a3000000-0000-0000-0000-000000000002',20,'checkout-auth-b-receipt','Synthetic independent stock');
 RESET SESSION AUTHORIZATION;
 SQL
+# Commit-preserving upgrade: original 119 migrations and historical sales fixture
+# are already populated. Compare all previous rows, ACLs, RLS and function metadata.
+snapshot_upgrade() {
+ psql_ci <<'SQL'
+SELECT format('SELECT %L,COALESCE(jsonb_agg(to_jsonb(t) ORDER BY to_jsonb(t)::text),''[]''::jsonb) FROM %I.%I t;',schemaname||'.'||tablename,schemaname,tablename)
+ FROM pg_tables WHERE schemaname NOT IN ('pg_catalog','information_schema') AND schemaname NOT LIKE 'pg_%'
+ ORDER BY schemaname,tablename
+\gexec
+SELECT n.nspname,p.proname,pg_get_function_identity_arguments(p.oid),p.oid,p.proowner,p.proacl,p.prosecdef,p.provolatile,p.proconfig,p.prorettype,
+ CASE WHEN p.oid='sales.create_checkout(text,uuid,uuid,uuid,text,timestamptz,jsonb)'::regprocedure THEN '[target body]' ELSE pg_get_functiondef(p.oid) END
+ FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
+ WHERE n.nspname IN ('core','iam','crm','catalog','inventory','sales','finance','platform','ops','content','analytics','hr','procurement','web') AND p.prokind='f'
+ ORDER BY n.nspname,p.proname,pg_get_function_identity_arguments(p.oid);
+SELECT n.nspname,c.relname,c.oid,c.relowner,c.relacl,c.relrowsecurity,c.relforcerowsecurity
+ FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+ WHERE n.nspname IN ('core','iam','crm','catalog','inventory','sales','finance','platform','ops','content','analytics','hr','procurement','web') AND c.relkind IN ('r','p','v','m')
+ ORDER BY n.nspname,c.relname;
+SELECT schemaname,tablename,policyname,permissive,roles,cmd,qual,with_check FROM pg_policies ORDER BY schemaname,tablename,policyname;
+SQL
+}
+[[ "$(psql_ci -c "SELECT count(*) FROM sales.orders WHERE tenant_id='$a'")" == 3 ]]
+[[ "$(psql_ci -c "SELECT count(*) FROM inventory.reservations WHERE tenant_id='$a'")" == 3 ]]
+snapshot_upgrade > "$tmp/upgrade.before"
+psql_ci < db/migrations/0120_checkout_post_lock_authorization.sql
+snapshot_upgrade > "$tmp/upgrade.after"
+cmp "$tmp/upgrade.before" "$tmp/upgrade.after"
+psql_ci -c "SELECT pg_get_functiondef('sales.create_checkout(text,uuid,uuid,uuid,text,timestamptz,jsonb)'::regprocedure)"
+echo 'PASS committed 0120 upgrade: populated orders, reservations, payments, returns, previous rows, other functions, ACLs, target identity and RLS preserved'
+
 deadline=$(psql_ci -c "SELECT clock_timestamp()+interval '1 hour'")
 runtime() {
  local role="$1" stmt="$2"
