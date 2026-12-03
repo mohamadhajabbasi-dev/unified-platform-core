@@ -1919,3 +1919,29 @@ jobs:
         run: |
           bash -n db/tests/concurrency/procurement_receipt_authorization.sh
           bash db/tests/concurrency/procurement_receipt_authorization.sh
+
+
+  journal-period-authorization-rehearsal:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: upc_greenfield_test
+          POSTGRES_HOST_AUTH_METHOD: trust
+        options: >-
+          --health-cmd "pg_isready -U postgres -d upc_greenfield_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Validate migration IDs and matching SQL tests
+        run: python3 db/check_migrations.py
+      - name: Diagnose manual journal and fiscal period authorization after actual advisory waits
+        env:
+          PG_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          bash -n db/tests/concurrency/journal_period_authorization.sh
+          bash db/tests/concurrency/journal_period_authorization.sh
