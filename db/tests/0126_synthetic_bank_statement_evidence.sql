@@ -83,6 +83,8 @@ SELECT finance.register_synthetic_bank_account('e1260000-0000-0000-0000-00000000
 RESET SESSION AUTHORIZATION;
 INSERT INTO iam.role_grants SELECT tenant_id,role_id,p.permission_key FROM iam.roles CROSS JOIN iam.permissions p
  WHERE role_key='statement-fixture-editor' AND p.permission_key IN ('finance.checkbooks.read','finance.checkbooks.write');
+-- The fifth fixture journal still inserts its header before its balanced lines.
+SET CONSTRAINTS finance.journal_header_balanced, finance.journal_lines_balanced DEFERRED;
 SET SESSION AUTHORIZATION upc_account_a126;
 SELECT finance.register_synthetic_bank_account('e1260000-0000-0000-0000-000000000004','d1260000-0000-0000-0000-000000000001','IRR');
 SELECT finance.register_synthetic_checkbook('f1260000-0000-0000-0000-000000000101','e1260000-0000-0000-0000-000000000001',1,10);
@@ -95,6 +97,14 @@ SELECT finance.register_synthetic_checkbook('f1260000-0000-0000-0000-00000000010
 SELECT finance.allocate_synthetic_checkbook_leaf('f1260000-0000-0000-0000-000000000102','f1260000-0000-0000-0000-000000000101',1);
 RESET SESSION AUTHORIZATION;
 SET CONSTRAINTS ALL IMMEDIATE;
+DO $ BEGIN
+ IF (SELECT count(*) FROM finance.journal_entries WHERE tenant_id IN ('a1260000-0000-0000-0000-000000000001','a1260000-0000-0000-0000-000000000002'))<>5
+ OR (SELECT count(*) FROM finance.journal_lines WHERE tenant_id IN ('a1260000-0000-0000-0000-000000000001','a1260000-0000-0000-0000-000000000002'))<>11
+ OR EXISTS(SELECT 1 FROM finance.journal_entries j LEFT JOIN finance.journal_lines l ON l.tenant_id=j.tenant_id AND l.entry_id=j.entry_id
+ WHERE j.tenant_id IN ('a1260000-0000-0000-0000-000000000001','a1260000-0000-0000-0000-000000000002')
+ GROUP BY j.tenant_id,j.entry_id HAVING count(l.entry_id)<2 OR COALESCE(sum(l.amount),0)<>0)
+ THEN RAISE EXCEPTION 'FAIL 0126 fixture journal counts or balance'; END IF;
+END $;
 
 -- 0126 TEST START
 DO $$ BEGIN
