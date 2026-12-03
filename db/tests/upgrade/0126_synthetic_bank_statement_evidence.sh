@@ -38,12 +38,13 @@ SELECT format('SELECT %L,COALESCE(jsonb_agg(to_jsonb(t) ORDER BY to_jsonb(t)::te
 SELECT permission_key,description FROM iam.permissions WHERE permission_key NOT IN ('finance.bank_statements.read','finance.bank_statements.write') ORDER BY permission_key;
 -- Normalize only the four explicitly expected owner-issued dependency ACL items.
 SELECT n.nspname,p.proname,pg_get_function_identity_arguments(p.oid),p.oid,p.proowner,
- CASE WHEN (n.nspname,p.proname,pg_get_function_identity_arguments(p.oid)) IN
+ CASE WHEN new_executor.oid IS NOT NULL AND (n.nspname,p.proname,pg_get_function_identity_arguments(p.oid)) IN
  (('iam','current_tenant_id',''),('iam','current_user_id',''),('iam','has_permission','p_permission text'),('platform','module_enabled','p_module_key text'))
- THEN array_remove(p.proacl,format('upc_bank_statement_executor=X/%I',pg_get_userbyid(p.proowner))::aclitem)
+ THEN array_remove(p.proacl,makeaclitem(new_executor.oid,p.proowner,'EXECUTE',false))
  ELSE p.proacl END,
  p.prosecdef,p.provolatile,p.proconfig,pg_get_functiondef(p.oid)
  FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
+ LEFT JOIN pg_roles new_executor ON new_executor.rolname='upc_bank_statement_executor'
  WHERE n.nspname IN ('core','iam','crm','catalog','inventory','sales','finance','platform','ops','content','analytics','hr','procurement','web') AND p.prokind='f'
  AND (n.nspname,p.proname) NOT IN (('ops','record_synthetic_bank_statement_line'),('finance','require_synthetic_statement_write'),('finance','register_synthetic_bank_statement_line'),('finance','inspect_synthetic_statement_candidates'))
  ORDER BY n.nspname,p.proname,pg_get_function_identity_arguments(p.oid);
