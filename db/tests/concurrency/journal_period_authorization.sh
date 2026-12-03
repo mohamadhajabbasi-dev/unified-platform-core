@@ -9,12 +9,14 @@ trap 'rm -rf "$tmp"' EXIT
 [[ "$(psql_ci -c "SELECT current_database()='upc_greenfield_test' AND to_regclass('core.tenants') IS NULL")" == t ]]
 n=0
 for migration in db/migrations/*.sql; do
+ [[ "$(basename "$migration")" == 0125_* ]] && break
  psql_ci < "$migration"
  n=$((n+1))
 done
 [[ "$n" == 124 ]]
 # Check actual deployed source against the last definition across the complete pinned migration set.
-python3 - "$PG_CONTAINER" <<'PY'
+source_check() {
+python3 - "$PG_CONTAINER" "$1" <<'PY'
 import pathlib, re, subprocess, sys
 targets = [
  ("finance","require_access","text",1,"0008"),
@@ -32,9 +34,12 @@ targets = [
 ]
 def query(sql):
     return subprocess.check_output(["docker","exec",sys.argv[1],"psql","-X","-qAt","-U","postgres","-d","upc_greenfield_test","-v","ON_ERROR_STOP=1","-c",sql], text=True).strip()
-files=sorted(pathlib.Path("db/migrations").glob("*.sql"))
+limit=int(sys.argv[2])
+files=[p for p in sorted(pathlib.Path("db/migrations").glob("*.sql")) if int(p.name[:4])<=limit]
 for schema,name,args,overloads,latest in targets:
     signature=f"{schema}.{name}({args})"
+    if limit==125 and schema=='finance' and name in ('write_entry','open_period'):
+        latest='0125'
     pattern=re.compile(r"\bCREATE\s+(?:OR\s+REPLACE\s+)?FUNCTION\s+"+re.escape(schema+"."+name)+r"\s*\(([^)]*)\)\s+RETURNS\b.*?\bAS\s+(\$[A-Za-z_0-9]*\$)(.*?)\2", re.I|re.S)
     matches=[]
     for p in files:
@@ -49,6 +54,8 @@ for schema,name,args,overloads,latest in targets:
     assert query("SELECT count(*) FROM pg_proc WHERE pronamespace='"+schema+"'::regnamespace AND proname='"+name+"'")==str(overloads), (signature,"unexpected overload")
     print("SOURCE CHECK",signature,[p for p,_ in matches])
 PY
+}
+source_check 124
 psql_ci <<'SQL'
 SELECT pg_get_functiondef(oid),proowner::regrole,proacl,prosecdef,provolatile,proconfig FROM pg_proc WHERE oid IN (
  'finance.require_access(text)'::regprocedure,'finance.write_entry(uuid,text,text,text,jsonb,uuid,uuid)'::regprocedure,
@@ -185,6 +192,58 @@ for op in manual period; do
  cmp "$tmp/replay-$op.before" "$tmp/replay-$op.after"
 done
 echo 'PASS journal/period positive controls: balanced manual entry, valid fiscal period, rollback and exact replay'
+
+# Real populated upgrade across both independent synthetic tenants.
+for side in a b; do
+ for op in manual period; do
+  key="upgrade-$op"; offset=15
+  if [[ "$op" == manual ]]; then stmt=$(manual_sql "$side" "$key"); else stmt=$(period_sql "$key" "$offset"); fi
+  id=$(runtime "$side" "$stmt")
+  verify_result "$side" "$op" "$id" "$key" "$offset"
+  printf '%s\n' "$stmt" >"$tmp/upgrade-$side-$op.stmt"
+  printf '%s\n' "$id" >"$tmp/upgrade-$side-$op.id"
+ done
+done
+[[ "$(psql_ci -c "SELECT count(*) FROM finance.journal_entries WHERE tenant_id IN ('$a','$b')")" == 3 ]]
+[[ "$(psql_ci -c "SELECT count(*) FROM finance.journal_lines WHERE tenant_id IN ('$a','$b')")" == 6 ]]
+[[ "$(psql_ci -c "SELECT count(*) FROM finance.fiscal_periods WHERE tenant_id IN ('$a','$b')")" == 5 ]]
+snapshot_upgrade() {
+ psql_ci <<'SQL'
+SELECT format('SELECT %L,COALESCE(jsonb_agg(to_jsonb(t) ORDER BY to_jsonb(t)::text),''[]''::jsonb) FROM %I.%I t;',schemaname||'.'||tablename,schemaname,tablename)
+ FROM pg_tables WHERE schemaname IN ('core','iam','crm','catalog','inventory','sales','finance','platform','ops','content','analytics','hr','procurement','web')
+ ORDER BY schemaname,tablename
+\gexec
+SELECT n.nspname,p.proname,pg_get_function_identity_arguments(p.oid),p.oid,p.proowner,p.proacl,p.prosecdef,p.provolatile,p.proconfig,p.prorettype,
+ CASE WHEN p.oid IN ('finance.write_entry(uuid,text,text,text,jsonb,uuid,uuid)'::regprocedure,'finance.open_period(text,date,date)'::regprocedure) THEN '[target body]' ELSE pg_get_functiondef(p.oid) END
+ FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
+ WHERE n.nspname IN ('core','iam','crm','catalog','inventory','sales','finance','platform','ops','content','analytics','hr','procurement','web') AND p.prokind='f'
+ ORDER BY n.nspname,p.proname,pg_get_function_identity_arguments(p.oid);
+SELECT n.nspname,c.relname,c.oid,c.relowner,c.relacl,c.relrowsecurity,c.relforcerowsecurity
+ FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+ WHERE n.nspname IN ('core','iam','crm','catalog','inventory','sales','finance','platform','ops','content','analytics','hr','procurement','web') AND c.relkind IN ('r','p','v','m')
+ ORDER BY n.nspname,c.relname;
+SELECT schemaname,tablename,policyname,permissive,roles,cmd,qual,with_check FROM pg_policies ORDER BY schemaname,tablename,policyname;
+SELECT n.nspname,c.relname,k.conname,pg_get_constraintdef(k.oid) FROM pg_constraint k JOIN pg_class c ON c.oid=k.conrelid JOIN pg_namespace n ON n.oid=c.relnamespace
+ WHERE n.nspname IN ('core','iam','crm','catalog','inventory','sales','finance','platform','ops','content','analytics','hr','procurement','web') ORDER BY n.nspname,c.relname,k.conname;
+SELECT schemaname,tablename,indexname,indexdef FROM pg_indexes WHERE schemaname IN ('core','iam','crm','catalog','inventory','sales','finance','platform','ops','content','analytics','hr','procurement','web') ORDER BY schemaname,tablename,indexname;
+SELECT n.nspname,c.relname,t.tgname,pg_get_triggerdef(t.oid),t.tgenabled FROM pg_trigger t JOIN pg_class c ON c.oid=t.tgrelid JOIN pg_namespace n ON n.oid=c.relnamespace
+ WHERE NOT t.tgisinternal AND n.nspname IN ('core','iam','crm','catalog','inventory','sales','finance','platform','ops','content','analytics','hr','procurement','web') ORDER BY n.nspname,c.relname,t.tgname;
+SQL
+}
+snapshot_upgrade >"$tmp/upgrade.before"
+psql_ci < db/migrations/0125_journal_period_post_lock_authorization.sql
+snapshot_upgrade >"$tmp/upgrade.after"
+cmp "$tmp/upgrade.before" "$tmp/upgrade.after"
+source_check 125
+for side in a b; do
+ for op in manual period; do
+  [[ "$(runtime "$side" "$(cat "$tmp/upgrade-$side-$op.stmt")")" == "$(cat "$tmp/upgrade-$side-$op.id")" ]]
+ done
+done
+snapshot_upgrade >"$tmp/upgrade.replay"
+cmp "$tmp/upgrade.after" "$tmp/upgrade.replay"
+echo 'PASS committed 0125 upgrade: three journals, six lines, five periods, all prior synthetic rows, other functions, target identity/ACL and RLS preserved'
+
 failures=0
 completed=0
 race() {
