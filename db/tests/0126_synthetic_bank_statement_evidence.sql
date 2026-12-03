@@ -97,14 +97,14 @@ SELECT finance.register_synthetic_checkbook('f1260000-0000-0000-0000-00000000010
 SELECT finance.allocate_synthetic_checkbook_leaf('f1260000-0000-0000-0000-000000000102','f1260000-0000-0000-0000-000000000101',1);
 RESET SESSION AUTHORIZATION;
 SET CONSTRAINTS ALL IMMEDIATE;
-DO $ BEGIN
+DO $$ BEGIN
  IF (SELECT count(*) FROM finance.journal_entries WHERE tenant_id IN ('a1260000-0000-0000-0000-000000000001','a1260000-0000-0000-0000-000000000002'))<>5
  OR (SELECT count(*) FROM finance.journal_lines WHERE tenant_id IN ('a1260000-0000-0000-0000-000000000001','a1260000-0000-0000-0000-000000000002'))<>11
  OR EXISTS(SELECT 1 FROM finance.journal_entries j LEFT JOIN finance.journal_lines l ON l.tenant_id=j.tenant_id AND l.entry_id=j.entry_id
  WHERE j.tenant_id IN ('a1260000-0000-0000-0000-000000000001','a1260000-0000-0000-0000-000000000002')
  GROUP BY j.tenant_id,j.entry_id HAVING count(l.entry_id)<2 OR COALESCE(sum(l.amount),0)<>0)
  THEN RAISE EXCEPTION 'FAIL 0126 fixture journal counts or balance'; END IF;
-END $;
+END $$;
 
 -- 0126 TEST START
 DO $$ BEGIN
