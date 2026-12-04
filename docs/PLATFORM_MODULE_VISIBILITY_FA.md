@@ -1,0 +1,8 @@
+# نمایش ماژول‌های خریداری‌شده تننت — REVIEW-115 / BUILD-115A
+2026-12-04 | candidate UNVERIFIED
+- `platform.modules` مرجع یکتا، `tenant_module_grants` تصمیم‌های افزایشی مدیرکل؛ آخرین تصمیم و انقضا را `module_enabled(text)` محاسبه می‌کند.
+- 0010: subscriptions/invoices/payments؛ حق اشتراک immutable به مبلغ کلی؛ هیچ مبلغ مستقل برای ماژول نیست.
+- 0012: subscription_modules ارتباط خرید با اشتراک؛ scope بعد از صدور فاکتور غیرقابل توسعه. `has_paid_entitlement(text)` شرط خرید پرداخت‌شده جاری. commerce_eligible و app_eligible دو شرط مستقل خرید و تأیید را مصرف می‌کنند.
+- 0128 فقط تابع خواندنی بدون پارامتر `platform.current_paid_module_status()` با module_key و approval_enabled؛ از همان دو predicate موجود، session tenant و مالک policy_reader استفاده می‌کند. هیچ مبلغ، tenant_id ورودی، فاکتور، رسید، تاریخچه، grant یا جدول جدید؛ runtime فقط مجوز اجرای تابع، نه دسترسی مالی. خروجی session نامعتبر خالی. APIهای حوزه همچنان مجوز خود را کنترل می‌کنند.
+- پایه فنی فهرست ماژول پرداخت‌شده جاری؛ نه UI، نه نگاشت ERPPlus/CommerceAI/CRM/App به کلید داخلی، نه خرید پرداخت‌نشده. paid-disabled flag جدا؛ سیاست نهایی نمایش و مجوز منو تعیین نشده. قیمت مستقل ماژول، ارز/دوره/تخفیف/قیمت مخصوص تننت/تغییر میان‌دوره و snapshot قرارداد هنوز فاقد مدل مصوب؛ قیمت محصول یا اشتراک دوم نساز، فاکتور و پرداخت‌های قبلی را بازنویسی نکن.
+- paired test: unpaid/approved-only, paid/unapproved, enable/disable, expiry, independent B, no billing disclosure, unmapped/staff denial, no tenant finance effects. Upgrade committed fixture 0127 → 0128 compares all domain rows and existing platform/IAM function OID/body/owner/ACL and table RLS/ACL; post-test rollback. 128 pairs / 134 tables / 85 jobs expected, UNVERIFIED. No production/legacy/server access.
