@@ -210,7 +210,9 @@ mkdir "$tmp/input/a" "$tmp/input/b"
 cp "$tmp/a-lines.csv" "$tmp/input/a/lines.csv"
 cp "$tmp/a-audit.csv" "$tmp/input/a/audit.csv"
 cp "$tmp/b-current.csv" "$tmp/input/b/lines.csv"
-cp "$tmp/b-current-audit.csv" "$tmp/input/b/audit.csv"
+# B artifact contains only statement evidence audit, while b-current-audit.csv
+# remains the complete tenant audit snapshot for downstream reconciliation.
+export_audit "$src" "tenant_id='$b' AND $audit_filter" > "$tmp/input/b/audit.csv"
 node - "$tmp" <<'JS'
 'use strict';
 const assert = require('node:assert/strict');
