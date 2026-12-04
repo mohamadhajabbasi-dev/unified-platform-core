@@ -161,7 +161,66 @@ cmp "$tmp/b-after.csv" "$tmp/b-restored.csv"
 snapshot_rows "$dst" > "$tmp/target-rows"
 cmp "$tmp/source-rows" "$tmp/target-rows"
 schema_snapshot "$dst" > "$tmp/target-schema"
-if ! cmp "$tmp/source-schema" "$tmp/target-schema"; then diff -u "$tmp/source-schema" "$tmp/target-schema" | head -n 120 || true; exit 1; fi
+# PostgreSQL 16 dump/reparse flattens nested AND for these nine exact historical CHECK
+# expressions. Preserve raw dumps/diff; require every exact source line once and
+# permit only the observed parenthesis-only rewrite, not arbitrary normalization.
+if ! cmp "$tmp/source-schema" "$tmp/target-schema"; then
+  diff -u "$tmp/source-schema" "$tmp/target-schema" || true
+fi
+python3 - "$tmp/source-schema" "$tmp/target-schema" <<'PY'
+from pathlib import Path
+import sys
+source = Path(sys.argv[1]).read_text(encoding="utf-8").splitlines(keepends=True)
+target = Path(sys.argv[2]).read_text(encoding="utf-8").splitlines(keepends=True)
+pairs = [
+  [
+    "    CONSTRAINT attribute_definitions_display_name_check CHECK ((((length(display_name) >= 1) AND (length(display_name) <= 120)) AND (display_name ~ '[^[:space:]]'::text) AND (display_name !~ '[[:cntrl:]]'::text)))",
+    "    CONSTRAINT attribute_definitions_display_name_check CHECK (((length(display_name) >= 1) AND (length(display_name) <= 120) AND (display_name ~ '[^[:space:]]'::text) AND (display_name !~ '[[:cntrl:]]'::text)))"
+  ],
+  [
+    "    CONSTRAINT variant_attribute_values_value_text_check CHECK ((((length(value_text) >= 1) AND (length(value_text) <= 512)) AND (value_text ~ '[^[:space:]]'::text) AND (value_text !~ '[[:cntrl:]]'::text)))",
+    "    CONSTRAINT variant_attribute_values_value_text_check CHECK (((length(value_text) >= 1) AND (length(value_text) <= 512) AND (value_text ~ '[^[:space:]]'::text) AND (value_text !~ '[[:cntrl:]]'::text)))"
+  ],
+  [
+    "    CONSTRAINT business_locations_display_name_check CHECK ((((length(display_name) >= 1) AND (length(display_name) <= 200)) AND (display_name ~ '[^[:space:]]'::text))),",
+    "    CONSTRAINT business_locations_display_name_check CHECK (((length(display_name) >= 1) AND (length(display_name) <= 200) AND (display_name ~ '[^[:space:]]'::text))),"
+  ],
+  [
+    "    CONSTRAINT sites_display_name_check CHECK ((((length(display_name) >= 1) AND (length(display_name) <= 200)) AND (display_name ~ '[^[:space:]]'::text))),",
+    "    CONSTRAINT sites_display_name_check CHECK (((length(display_name) >= 1) AND (length(display_name) <= 200) AND (display_name ~ '[^[:space:]]'::text))),"
+  ],
+  [
+    "    CONSTRAINT tenant_stakeholders_roles_check CHECK ((((cardinality(roles) >= 1) AND (cardinality(roles) <= 6)) AND (array_position(roles, NULL::text) IS NULL) AND (roles <@ ARRAY['partner'::text, 'shareholder'::text, 'beneficial_owner'::text, 'representative'::text, 'signatory'::text, 'manager'::text]))),",
+    "    CONSTRAINT tenant_stakeholders_roles_check CHECK (((cardinality(roles) >= 1) AND (cardinality(roles) <= 6) AND (array_position(roles, NULL::text) IS NULL) AND (roles <@ ARRAY['partner'::text, 'shareholder'::text, 'beneficial_owner'::text, 'representative'::text, 'signatory'::text, 'manager'::text]))),"
+  ],
+  [
+    "    CONSTRAINT customer_tags_display_name_check CHECK ((((length(display_name) >= 1) AND (length(display_name) <= 120)) AND (display_name ~ '[^[:space:]]'::text))),",
+    "    CONSTRAINT customer_tags_display_name_check CHECK (((length(display_name) >= 1) AND (length(display_name) <= 120) AND (display_name ~ '[^[:space:]]'::text))),"
+  ],
+  [
+    "    CONSTRAINT service_queues_display_name_check CHECK ((((length(display_name) >= 1) AND (length(display_name) <= 120)) AND (display_name ~ '[^[:space:]]'::text))),",
+    "    CONSTRAINT service_queues_display_name_check CHECK (((length(display_name) >= 1) AND (length(display_name) <= 120) AND (display_name ~ '[^[:space:]]'::text))),"
+  ],
+  [
+    "    CONSTRAINT shipping_methods_display_name_check CHECK ((((length(display_name) >= 1) AND (length(display_name) <= 200)) AND (display_name ~ '[^[:space:]]'::text) AND (display_name !~ '[[:cntrl:]]'::text))),",
+    "    CONSTRAINT shipping_methods_display_name_check CHECK (((length(display_name) >= 1) AND (length(display_name) <= 200) AND (display_name ~ '[^[:space:]]'::text) AND (display_name !~ '[[:cntrl:]]'::text))),"
+  ],
+  [
+    "    CONSTRAINT shipping_zones_display_name_check CHECK ((((length(display_name) >= 1) AND (length(display_name) <= 200)) AND (display_name ~ '[^[:space:]]'::text) AND (display_name !~ '[[:cntrl:]]'::text))),",
+    "    CONSTRAINT shipping_zones_display_name_check CHECK (((length(display_name) >= 1) AND (length(display_name) <= 200) AND (display_name ~ '[^[:space:]]'::text) AND (display_name !~ '[[:cntrl:]]'::text))),"
+  ]
+]
+for before, after in pairs:
+    before += "\n"
+    after += "\n"
+    if source.count(before) != 1 or target.count(after) != 1:
+        raise SystemExit("FAIL exact historical CHECK expression occurrence: " + before)
+    # Associativity only: the inner AND pair becomes part of the outer AND.
+    source[source.index(before)] = after
+if source != target:
+    raise SystemExit("FAIL schema delta outside nine observed exact CHECK rewrites")
+print("PASS exact schema comparison after nine specifically evidenced associative AND regroupings; no other delta")
+PY
 echo 'PASS isolated native reconstruction: original identity/actor/timestamp/digest and audit, other tenant, financial facts and schema preserved'
 # Exercise the restored real runtime path: exact replay remains a no-op, conflicting
 # replay and cross-tenant reads remain denied, no new grants or audit side effects.
