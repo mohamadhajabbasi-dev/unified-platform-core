@@ -2048,3 +2048,29 @@ jobs:
         run: |
           bash -n db/tests/recovery/tenant_bank_evidence_writer_guard.sh
           bash db/tests/recovery/tenant_bank_evidence_writer_guard.sh
+
+
+  tenant-bank-historical-artifact-rehearsal:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: upc_greenfield_test
+          POSTGRES_HOST_AUTH_METHOD: trust
+        options: >-
+          --health-cmd "pg_isready -U postgres -d upc_greenfield_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Validate migration IDs and matching SQL tests
+        run: python3 db/check_migrations.py
+      - name: Reconstruct fenced historical bank artifact without losing newer evidence
+        env:
+          PG_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          bash -n db/tests/recovery/tenant_bank_historical_artifact_rehearsal.sh
+          bash db/tests/recovery/tenant_bank_historical_artifact_rehearsal.sh
