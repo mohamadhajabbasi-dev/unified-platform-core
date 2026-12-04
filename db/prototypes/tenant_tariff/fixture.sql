@@ -51,15 +51,20 @@ BEGIN
  EXCEPTION WHEN serialization_failure THEN NULL; END;
  PERFORM platform.append_tenant_tariff(b,m,'monthly',0,0,req,'known',0,'IRR','toman',NULL,NULL,d,e,'Explicit zero');
  PERFORM platform.append_tenant_tariff(a,m,'monthly',0,1,gen_random_uuid(),'quote-required',NULL,'IRR','toman',NULL,NULL,e,(e+interval '1 month')::date,'Future quote');
- IF (SELECT amount FROM platform.read_tenant_tariff(a,m,'monthly',0,d))<>100
- OR (SELECT amount FROM platform.read_tenant_tariff(b,m,'monthly',0,d))<>0
- OR (SELECT price_state FROM platform.read_tenant_tariff(a,m,'monthly',0,e))<>'quote-required'
- OR (SELECT price_state FROM platform.read_tenant_tariff(a,m,'monthly',0,(e+interval '1 month')::date))<>'expired'
+ IF (SELECT amount FROM platform.read_tenant_tariff(a,m,'monthly',0,d)) IS DISTINCT FROM 100
+ OR (SELECT amount FROM platform.read_tenant_tariff(b,m,'monthly',0,d)) IS DISTINCT FROM 0
+ OR (SELECT price_state FROM platform.read_tenant_tariff(a,m,'monthly',0,e)) IS DISTINCT FROM 'quote-required'
+ OR (SELECT price_state FROM platform.read_tenant_tariff(a,m,'monthly',0,(e+interval '1 month')::date)) IS DISTINCT FROM 'expired'
  THEN RAISE EXCEPTION 'FAIL temporal or tenant selection'; END IF;
- -- A short newer override expires before an older longer version; no resurrection.
+ -- The older revision is scheduled later; newer overlapping revision ends first.
+ PERFORM platform.append_tenant_tariff(a,m,'custom',30,0,gen_random_uuid(),'known',70,'IRR','toman',NULL,NULL,d+10,d+40,'Older scheduled version');
+ PERFORM platform.append_tenant_tariff(a,m,'custom',30,1,gen_random_uuid(),'known',80,'IRR','toman',NULL,NULL,d,d+30,'Newer overlapping version');
+ IF (SELECT price_state FROM platform.read_tenant_tariff(a,m,'custom',30,d+31)) IS DISTINCT FROM 'expired'
+ THEN RAISE EXCEPTION 'FAIL expired newer revision resurrected older schedule'; END IF;
+ -- A withdrawal supersedes the earlier override.
  PERFORM platform.append_tenant_tariff(a,m,'custom',60,0,gen_random_uuid(),'known',60,'IRR','toman',NULL,NULL,d,d+60,'Older custom');
  PERFORM platform.append_tenant_tariff(a,m,'custom',60,1,gen_random_uuid(),'withdrawn',NULL,'IRR','toman',NULL,NULL,d,d+60,'Withdrawal');
- IF (SELECT price_state FROM platform.read_tenant_tariff(a,m,'custom',60,d))<>'withdrawn'
+ IF (SELECT price_state FROM platform.read_tenant_tariff(a,m,'custom',60,d)) IS DISTINCT FROM 'withdrawn'
  THEN RAISE EXCEPTION 'FAIL withdrawal selection'; END IF;
  BEGIN
   PERFORM platform.append_tenant_tariff(a,m,'monthly',0,2,gen_random_uuid(),'known',100,'IRR','toman',101,NULL,d,e,'Invalid discount');
@@ -92,8 +97,8 @@ DO $$ BEGIN
 END $$;
 RESET SESSION AUTHORIZATION;
 DO $$ BEGIN
- IF (SELECT count(*) FROM platform.tenant_tariff_versions)<>5
- OR (SELECT count(*) FROM ops.audit_events WHERE entity_type='platform.tenant_tariff_versions')<>5
+ IF (SELECT count(*) FROM platform.tenant_tariff_versions)<>7
+ OR (SELECT count(*) FROM ops.audit_events WHERE entity_type='platform.tenant_tariff_versions')<>7
  OR EXISTS(SELECT 1 FROM platform.tenant_tariff_versions v WHERE NOT EXISTS(
  SELECT 1 FROM ops.audit_events a WHERE a.tenant_id=v.tenant_id AND a.entity_id=v.version_id
  AND a.actor_user_id=v.recorded_by AND a.event_type='tariff-version-appended'))
