@@ -9,6 +9,7 @@ CREATE ROLE upc_tariff_fixture_staff LOGIN NOSUPERUSER NOBYPASSRLS;
 CREATE ROLE upc_tariff_fixture_tenant LOGIN NOSUPERUSER NOBYPASSRLS;
 GRANT upc_tariff_approver TO upc_tariff_fixture_admin,upc_tariff_fixture_staff,upc_tariff_fixture_tenant;
 GRANT upc_runtime TO upc_tariff_fixture_tenant;
+GRANT upc_platform_approver,upc_billing_recorder TO upc_tariff_fixture_admin;
 INSERT INTO core.tenants(tenant_id,tenant_key,display_name) VALUES
  ('c8000000-0000-4000-8000-000000000001','tariff-fixture-a','Synthetic A'),
  ('c8000000-0000-4000-8000-000000000002','tariff-fixture-b','Synthetic B');
@@ -26,11 +27,39 @@ INSERT INTO iam.db_principals VALUES
  ('upc_tariff_fixture_tenant','c8000000-0000-4000-8000-000000000001','c8100000-0000-4000-8000-000000000003');
 INSERT INTO platform.modules(module_id,module_key,version_label) VALUES
  ('c8200000-0000-4000-8000-000000000001','tariff-fixture-module','test');
-CREATE TEMP TABLE before_tariff AS SELECT
- (SELECT count(*) FROM platform.subscriptions) AS subscriptions,
- (SELECT count(*) FROM platform.subscription_invoices) AS invoices,
- (SELECT count(*) FROM platform.billing_payments) AS payments,
- (SELECT count(*) FROM platform.tenant_module_grants) AS grants;
+-- Populate prior billing and entitlement through existing approved functions.
+SET SESSION AUTHORIZATION upc_tariff_fixture_admin;
+DO $
+DECLARE a uuid:='c8000000-0000-4000-8000-000000000001'; d date:=(clock_timestamp() AT TIME ZONE 'UTC')::date;
+ sid uuid; iid uuid;
+BEGIN
+ sid:=platform.create_subscription(a,'tariff-existing-term',d,d+30,'Synthetic prior term',1000,'IRR');
+ PERFORM platform.specify_purchased_module(a,sid,'tariff-fixture-module');
+ iid:=platform.issue_subscription_invoice(a,sid,d+7);
+ PERFORM platform.record_billing_payment(a,iid,'synthetic','tariff-fixture','prior-receipt',1000,'IRR',clock_timestamp());
+ PERFORM platform.record_module_decision(a,'tariff-fixture-module',true,NULL,'Synthetic prior entitlement');
+END $;
+RESET SESSION AUTHORIZATION;
+CREATE TEMP VIEW tariff_financial_snapshot AS SELECT
+ (SELECT COALESCE(jsonb_agg(to_jsonb(s) ORDER BY tenant_id,subscription_id),'[]'::jsonb) FROM platform.subscriptions s) AS subscriptions,
+ (SELECT COALESCE(jsonb_agg(to_jsonb(i) ORDER BY tenant_id,invoice_id),'[]'::jsonb) FROM platform.subscription_invoices i) AS invoices,
+ (SELECT COALESCE(jsonb_agg(to_jsonb(p) ORDER BY tenant_id,billing_payment_id),'[]'::jsonb) FROM platform.billing_payments p) AS payments,
+ (SELECT COALESCE(jsonb_agg(to_jsonb(m) ORDER BY tenant_id,subscription_id,module_id),'[]'::jsonb) FROM platform.subscription_modules m) AS purchased_modules,
+ (SELECT COALESCE(jsonb_agg(to_jsonb(g) ORDER BY decision_id),'[]'::jsonb) FROM platform.tenant_module_grants g) AS grants;
+CREATE TEMP TABLE before_tariff AS SELECT * FROM tariff_financial_snapshot;
+DO $ BEGIN
+ IF EXISTS(SELECT 1 FROM before_tariff WHERE subscriptions='[]' OR invoices='[]' OR payments='[]'
+ OR purchased_modules='[]' OR grants='[]') THEN RAISE EXCEPTION 'FAIL historical fixture empty'; END IF;
+END $;
+-- Synthetic failure injected solely in this rollback fixture.
+CREATE FUNCTION ops.tariff_fixture_reject_audit() RETURNS trigger LANGUAGE plpgsql SET search_path=pg_catalog AS $
+BEGIN
+ IF NEW.event_type='tariff-version-appended' AND current_setting('upc.tariff_fixture_fail_audit',true)='yes'
+ THEN RAISE EXCEPTION 'Synthetic tariff audit failure' USING ERRCODE='P0001'; END IF;
+ RETURN NEW;
+END $;
+CREATE TRIGGER tariff_fixture_reject_audit BEFORE INSERT ON ops.audit_events
+ FOR EACH ROW EXECUTE FUNCTION ops.tariff_fixture_reject_audit();
 SET SESSION AUTHORIZATION upc_tariff_fixture_admin;
 DO $$
 DECLARE a uuid:='c8000000-0000-4000-8000-000000000001'; b uuid:='c8000000-0000-4000-8000-000000000002';
@@ -73,7 +102,18 @@ BEGIN
  BEGIN
   UPDATE platform.tenant_tariff_versions SET amount=1; RAISE EXCEPTION 'FAIL direct mutation';
  EXCEPTION WHEN insufficient_privilege THEN NULL; END;
- RAISE NOTICE 'PASS scoped revision, replay, stale conflict, temporal selection, zero and withdrawal';
+ -- The failed audit insert must roll back the preceding tariff insert.
+ PERFORM set_config('upc.tariff_fixture_fail_audit','yes',true);
+ BEGIN
+  PERFORM platform.append_tenant_tariff(a,m,'monthly',0,2,gen_random_uuid(),'known',120,'IRR','toman',NULL,NULL,d,e,'Audit failure');
+  RAISE EXCEPTION 'FAIL audit rejection did not occur';
+ EXCEPTION WHEN raise_exception THEN
+  IF SQLERRM <> 'Synthetic tariff audit failure' THEN RAISE; END IF;
+ END;
+ PERFORM set_config('upc.tariff_fixture_fail_audit','no',true);
+ IF (SELECT revision FROM platform.read_tenant_tariff(a,m,'monthly',0,e)) IS DISTINCT FROM 2::bigint
+ THEN RAISE EXCEPTION 'FAIL failed audit left a version'; END IF;
+ RAISE NOTICE 'PASS scoped revision, replay, stale conflict, temporal selection, zero, withdrawal and failed audit rollback';
 END $$;
 RESET SESSION AUTHORIZATION;
 SET SESSION AUTHORIZATION upc_tariff_fixture_staff;
@@ -103,12 +143,9 @@ DO $$ BEGIN
  SELECT 1 FROM ops.audit_events a WHERE a.tenant_id=v.tenant_id AND a.entity_id=v.version_id
  AND a.actor_user_id=v.recorded_by AND a.event_type='tariff-version-appended'))
  THEN RAISE EXCEPTION 'FAIL atomic audit or revision count'; END IF;
- IF EXISTS(SELECT 1 FROM before_tariff b WHERE
- b.subscriptions<>(SELECT count(*) FROM platform.subscriptions) OR
- b.invoices<>(SELECT count(*) FROM platform.subscription_invoices) OR
- b.payments<>(SELECT count(*) FROM platform.billing_payments) OR
- b.grants<>(SELECT count(*) FROM platform.tenant_module_grants))
- THEN RAISE EXCEPTION 'FAIL billing or entitlement changed'; END IF;
+ IF EXISTS(SELECT 1 FROM before_tariff b CROSS JOIN tariff_financial_snapshot a
+ WHERE to_jsonb(b) IS DISTINCT FROM to_jsonb(a))
+ THEN RAISE EXCEPTION 'FAIL historical billing or entitlement values changed'; END IF;
  RAISE NOTICE 'PASS audit references and no billing/entitlement changes';
 END $$;
 ROLLBACK;

@@ -121,12 +121,12 @@ BEGIN
  END IF;
  IF p_start < (clock_timestamp() AT TIME ZONE 'UTC')::date THEN
   RAISE EXCEPTION 'Ordinary tariff backdating prohibited' USING ERRCODE='22023'; END IF;
- IF p_end <> CASE p_period
+ IF p_end <> (CASE p_period
   WHEN 'monthly' THEN (p_start+interval '1 month')::date
   WHEN 'quarterly' THEN (p_start+interval '3 months')::date
   WHEN 'semiannual' THEN (p_start+interval '6 months')::date
   WHEN 'yearly' THEN (p_start+interval '1 year')::date
-  ELSE p_start+p_days END
+  ELSE p_start+p_days END)
  THEN RAISE EXCEPTION 'Tariff period mismatch' USING ERRCODE='22023'; END IF;
  SELECT COALESCE(max(revision),0) INTO current_revision FROM platform.tenant_tariff_versions
  WHERE tenant_id=p_tenant AND module_id=p_module AND period=p_period AND custom_days=p_days;

@@ -2152,3 +2152,36 @@ jobs:
         run: |
           bash -n db/tests/recovery/tenant_bank_integrated_encrypted_restore.sh
           bash db/tests/recovery/tenant_bank_integrated_encrypted_restore.sh
+
+  sazmano-tenant-tariff-prototype:
+    if: github.ref == 'refs/heads/feature/sazmano-tariff-storage-prototype'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: upc_greenfield_test
+          POSTGRES_HOST_AUTH_METHOD: trust
+        options: >-
+          --health-cmd "pg_isready -U postgres -d upc_greenfield_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Validate migration IDs and matching SQL tests
+        run: python3 db/check_migrations.py
+      - name: Apply ordered greenfield migrations
+        env:
+          PG_CONTAINER: ${{ job.services.postgres.id }}
+        run: bash db/ci/apply_migrations.sh
+      - name: Verify tenant tariff storage and rollback
+        env:
+          PG_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          set -euo pipefail
+          docker cp db/prototypes/tenant_tariff "$PG_CONTAINER:/tmp/tenant_tariff"
+          docker exec "$PG_CONTAINER" psql -X -U postgres -d upc_greenfield_test -v ON_ERROR_STOP=1 -f /tmp/tenant_tariff/fixture.sql
+          test "$(docker exec "$PG_CONTAINER" psql -X -qAt -U postgres -d upc_greenfield_test -v ON_ERROR_STOP=1 -c "SELECT to_regclass('platform.tenant_tariff_versions') IS NULL AND NOT EXISTS(SELECT 1 FROM pg_roles WHERE rolname='upc_tariff_executor')")" = t
+          echo "PASS prototype DDL and fixture data rolled back"
