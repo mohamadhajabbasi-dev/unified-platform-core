@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# REVIEW-108: diagnostic only. No schema or business policy changes.
+# BUILD-101: populated upgrade and original REVIEW-108 race gate.
 set -euo pipefail
 export LC_ALL=C
 : "$PG_CONTAINER"
@@ -9,10 +9,67 @@ trap 'rm -rf "$tmp"' EXIT
 [[ "$(psql_ci -c "SELECT current_database()='upc_greenfield_test' AND to_regclass('core.tenants') IS NULL")" == t ]]
 n=0
 for migration in db/migrations/*.sql; do
+ [[ "$migration" == "db/migrations/0127_crm_identity_post_lock_authorization.sql" ]] && continue
  psql_ci < "$migration"
  n=$((n+1))
 done
 [[ "$n" == 126 ]]
+psql_ci <<'SQL'
+DO $check$ BEGIN
+ IF (SELECT prosrc FROM pg_proc WHERE oid='crm.resolve_verified_customer(text,text,text,text)'::regprocedure) IS DISTINCT FROM $expected$
+DECLARE
+  v_tenant uuid := iam.current_tenant_id();
+  v_customer uuid;
+BEGIN
+  IF v_tenant IS NULL OR NOT iam.has_permission('crm.write') OR NOT platform.module_enabled('crm') THEN
+    RAISE EXCEPTION 'CRM write permission and enabled module required' USING ERRCODE = '42501';
+  END IF;
+  IF p_kind IS NULL OR p_issuer IS NULL OR p_value IS NULL
+      OR p_display_name IS NULL OR btrim(p_display_name) = ''
+      OR p_value = '' OR btrim(p_value) <> p_value THEN
+    RAISE EXCEPTION 'invalid verified identity input' USING ERRCODE = '22023';
+  END IF;
+  -- Serialize same canonical identity. A hash collision only serializes unrelated work.
+  PERFORM pg_advisory_xact_lock(hashtextextended(
+    jsonb_build_array(v_tenant,p_kind,p_issuer,p_value)::text,0));
+  SELECT customer_id INTO v_customer
+    FROM crm.customer_identifiers
+    WHERE tenant_id = v_tenant AND kind = p_kind AND issuer = p_issuer
+      AND normalized_value = p_value AND verified_at IS NOT NULL AND revoked_at IS NULL;
+  IF FOUND THEN RETURN v_customer; END IF;
+  INSERT INTO crm.customers(tenant_id,display_name)
+    VALUES (v_tenant,p_display_name) RETURNING customer_id INTO v_customer;
+  INSERT INTO crm.customer_identifiers(tenant_id,customer_id,kind,issuer,normalized_value,verified_at)
+    VALUES (v_tenant,v_customer,p_kind,p_issuer,p_value,now());
+  RETURN v_customer;
+END $expected$ THEN RAISE EXCEPTION 'Unexpected resolve function body'; END IF;
+ IF (SELECT prosrc FROM pg_proc WHERE oid='crm.link_verified_identity(uuid,text,text,text)'::regprocedure) IS DISTINCT FROM $expected$
+DECLARE v_tenant uuid := iam.current_tenant_id(); v_existing uuid;
+BEGIN
+ IF v_tenant IS NULL OR NOT iam.has_permission('crm.write') OR NOT platform.module_enabled('crm') THEN
+  RAISE EXCEPTION 'CRM write permission and enabled module required' USING ERRCODE='42501';
+ END IF;
+ IF p_customer IS NULL OR p_kind IS NULL OR p_issuer IS NULL OR p_value IS NULL OR
+    p_value='' OR btrim(p_value)<>p_value THEN
+  RAISE EXCEPTION 'Invalid verified identity input' USING ERRCODE='22023';
+ END IF;
+ PERFORM pg_advisory_xact_lock(hashtextextended(jsonb_build_array(v_tenant,p_kind,p_issuer,p_value)::text,0));
+ IF NOT EXISTS(SELECT 1 FROM crm.customers WHERE tenant_id=v_tenant AND customer_id=p_customer) THEN
+  RAISE EXCEPTION 'Customer unavailable in current tenant' USING ERRCODE='23503';
+ END IF;
+ SELECT customer_id INTO v_existing FROM crm.customer_identifiers
+ WHERE tenant_id=v_tenant AND kind=p_kind AND issuer=p_issuer AND normalized_value=p_value
+ AND verified_at IS NOT NULL AND revoked_at IS NULL;
+ IF FOUND THEN
+  IF v_existing<>p_customer THEN RAISE EXCEPTION 'Identity conflict; review required' USING ERRCODE='23505'; END IF;
+  RETURN p_customer;
+ END IF;
+ INSERT INTO crm.customer_identifiers(tenant_id,customer_id,kind,issuer,normalized_value,verified_at)
+ VALUES(v_tenant,p_customer,p_kind,p_issuer,p_value,now());
+ RETURN p_customer;
+END $expected$ THEN RAISE EXCEPTION 'Unexpected link function body'; END IF;
+END $check$;
+SQL
 # Validate the actual deployed source and the expected owner/ACL, not just historical text.
 for signature in 'crm.resolve_verified_customer(text,text,text,text)' 'crm.link_verified_identity(uuid,text,text,text)'; do
  psql_ci -c "SELECT pg_get_functiondef('$signature'::regprocedure)"
@@ -69,6 +126,109 @@ runtime a "BEGIN; $(resolve rolled-back) ROLLBACK;" >/dev/null
 [[ "$(psql_ci -c "SELECT count(*)=0 FROM crm.customer_identifiers WHERE tenant_id='$a' AND normalized_value='rolled-back'")" == t ]]
 [[ "$(psql_ci -c "SELECT count(*)=1 FROM crm.customers WHERE tenant_id='$a'")" == t ]]
 echo 'PASS CRM positive controls: distinct tenants, exact identity reuse/link and rollback'
+snapshot() {
+ psql_ci <<'SQL'
+SELECT format('SELECT %L, COALESCE(jsonb_agg(j ORDER BY j::text COLLATE "C"),''[]''::jsonb) FROM (SELECT to_jsonb(t) AS j FROM %I.%I t) s;',n.nspname||'.'||c.relname,n.nspname,c.relname)
+ FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+ WHERE c.relkind IN ('r','p') AND n.nspname NOT IN ('pg_catalog','information_schema') AND n.nspname NOT LIKE 'pg_%'
+ ORDER BY n.nspname,c.relname;
+\gexec
+SELECT 'functions',COALESCE(jsonb_agg(CASE WHEN p.oid IN ('crm.resolve_verified_customer(text,text,text,text)'::regprocedure,'crm.link_verified_identity(uuid,text,text,text)'::regprocedure) THEN to_jsonb(p)-'prosrc' ELSE to_jsonb(p) END ORDER BY p.oid),'[]'::jsonb)
+ FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname NOT IN ('pg_catalog','information_schema') AND n.nspname NOT LIKE 'pg_%';
+SELECT 'relations',COALESCE(jsonb_agg(jsonb_build_array(c.oid,c.relname,c.relnamespace,c.relowner,c.relkind,c.relacl,c.relrowsecurity,c.relforcerowsecurity) ORDER BY c.oid),'[]'::jsonb)
+ FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname NOT IN ('pg_catalog','information_schema') AND n.nspname NOT LIKE 'pg_%';
+SELECT 'attributes',COALESCE(jsonb_agg(to_jsonb(a) ORDER BY a.attrelid,a.attnum),'[]'::jsonb) FROM pg_attribute a JOIN pg_class c ON c.oid=a.attrelid JOIN pg_namespace n ON n.oid=c.relnamespace WHERE a.attnum>0 AND n.nspname NOT IN ('pg_catalog','information_schema') AND n.nspname NOT LIKE 'pg_%';
+SELECT 'constraints',COALESCE(jsonb_agg(to_jsonb(k) ORDER BY k.oid),'[]'::jsonb) FROM pg_constraint k JOIN pg_namespace n ON n.oid=k.connamespace WHERE n.nspname NOT IN ('pg_catalog','information_schema') AND n.nspname NOT LIKE 'pg_%';
+SELECT 'indexes',COALESCE(jsonb_agg(to_jsonb(i) ORDER BY i.indexrelid),'[]'::jsonb) FROM pg_index i JOIN pg_class c ON c.oid=i.indrelid JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname NOT IN ('pg_catalog','information_schema') AND n.nspname NOT LIKE 'pg_%';
+SELECT 'triggers',COALESCE(jsonb_agg(to_jsonb(t) ORDER BY t.oid),'[]'::jsonb) FROM pg_trigger t JOIN pg_class c ON c.oid=t.tgrelid JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname NOT IN ('pg_catalog','information_schema') AND n.nspname NOT LIKE 'pg_%';
+SELECT 'policies',COALESCE(jsonb_agg(to_jsonb(p) ORDER BY p.oid),'[]'::jsonb) FROM pg_policy p JOIN pg_class c ON c.oid=p.polrelid JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname NOT IN ('pg_catalog','information_schema') AND n.nspname NOT LIKE 'pg_%';
+SELECT 'schema_acl',COALESCE(jsonb_agg(jsonb_build_array(oid,nspname,nspowner,nspacl) ORDER BY oid),'[]'::jsonb) FROM pg_namespace WHERE nspname NOT IN ('pg_catalog','information_schema') AND nspname NOT LIKE 'pg_%';
+SQL
+}
+[[ "$(psql_ci -c "SELECT count(*)=2 FROM crm.customers WHERE tenant_id IN ('$a','$b')")" == t ]]
+[[ "$(psql_ci -c "SELECT count(*)=3 FROM crm.customer_identifiers WHERE tenant_id IN ('$a','$b')")" == t ]]
+snapshot >"$tmp/upgrade.before"
+psql_ci < "db/migrations/0127_crm_identity_post_lock_authorization.sql"
+snapshot >"$tmp/upgrade.after"
+if ! cmp -s "$tmp/upgrade.before" "$tmp/upgrade.after"; then
+ echo 'FAIL 0127 populated upgrade snapshot'
+ diff -U 1 "$tmp/upgrade.before" "$tmp/upgrade.after" | cut -c 1-3000 | head -n 100 || true
+ exit 1
+fi
+psql_ci <<'SQL'
+DO $check$ BEGIN
+ IF (SELECT prosrc FROM pg_proc WHERE oid='crm.resolve_verified_customer(text,text,text,text)'::regprocedure) IS DISTINCT FROM $expected$
+DECLARE
+  v_tenant uuid := iam.current_tenant_id();
+  v_customer uuid;
+BEGIN
+  IF v_tenant IS NULL OR NOT iam.has_permission('crm.write') OR NOT platform.module_enabled('crm') THEN
+    RAISE EXCEPTION 'CRM write permission and enabled module required' USING ERRCODE = '42501';
+  END IF;
+  IF p_kind IS NULL OR p_issuer IS NULL OR p_value IS NULL
+      OR p_display_name IS NULL OR btrim(p_display_name) = ''
+      OR p_value = '' OR btrim(p_value) <> p_value THEN
+    RAISE EXCEPTION 'invalid verified identity input' USING ERRCODE = '22023';
+  END IF;
+  -- Serialize same canonical identity. A hash collision only serializes unrelated work.
+  PERFORM pg_advisory_xact_lock(hashtextextended(
+    jsonb_build_array(v_tenant,p_kind,p_issuer,p_value)::text,0));
+  -- Revalidate existing gates after the shared identity lock, before any lookup or write.
+  IF v_tenant IS DISTINCT FROM iam.current_tenant_id()
+     OR iam.has_permission('crm.write') IS DISTINCT FROM true
+     OR platform.module_enabled('crm') IS DISTINCT FROM true THEN
+    RAISE EXCEPTION 'CRM write permission and enabled module required after identity lock' USING ERRCODE='42501';
+  END IF;
+  SELECT customer_id INTO v_customer
+    FROM crm.customer_identifiers
+    WHERE tenant_id = v_tenant AND kind = p_kind AND issuer = p_issuer
+      AND normalized_value = p_value AND verified_at IS NOT NULL AND revoked_at IS NULL;
+  IF FOUND THEN RETURN v_customer; END IF;
+  INSERT INTO crm.customers(tenant_id,display_name)
+    VALUES (v_tenant,p_display_name) RETURNING customer_id INTO v_customer;
+  INSERT INTO crm.customer_identifiers(tenant_id,customer_id,kind,issuer,normalized_value,verified_at)
+    VALUES (v_tenant,v_customer,p_kind,p_issuer,p_value,now());
+  RETURN v_customer;
+END $expected$ THEN RAISE EXCEPTION 'Unexpected resolve function body'; END IF;
+ IF (SELECT prosrc FROM pg_proc WHERE oid='crm.link_verified_identity(uuid,text,text,text)'::regprocedure) IS DISTINCT FROM $expected$
+DECLARE v_tenant uuid := iam.current_tenant_id(); v_existing uuid;
+BEGIN
+ IF v_tenant IS NULL OR NOT iam.has_permission('crm.write') OR NOT platform.module_enabled('crm') THEN
+  RAISE EXCEPTION 'CRM write permission and enabled module required' USING ERRCODE='42501';
+ END IF;
+ IF p_customer IS NULL OR p_kind IS NULL OR p_issuer IS NULL OR p_value IS NULL OR
+    p_value='' OR btrim(p_value)<>p_value THEN
+  RAISE EXCEPTION 'Invalid verified identity input' USING ERRCODE='22023';
+ END IF;
+ PERFORM pg_advisory_xact_lock(hashtextextended(jsonb_build_array(v_tenant,p_kind,p_issuer,p_value)::text,0));
+ -- Revalidate existing gates after the shared identity lock, before any lookup or write.
+ IF v_tenant IS DISTINCT FROM iam.current_tenant_id()
+    OR iam.has_permission('crm.write') IS DISTINCT FROM true
+    OR platform.module_enabled('crm') IS DISTINCT FROM true THEN
+   RAISE EXCEPTION 'CRM write permission and enabled module required after identity lock' USING ERRCODE='42501';
+ END IF;
+ IF NOT EXISTS(SELECT 1 FROM crm.customers WHERE tenant_id=v_tenant AND customer_id=p_customer) THEN
+  RAISE EXCEPTION 'Customer unavailable in current tenant' USING ERRCODE='23503';
+ END IF;
+ SELECT customer_id INTO v_existing FROM crm.customer_identifiers
+ WHERE tenant_id=v_tenant AND kind=p_kind AND issuer=p_issuer AND normalized_value=p_value
+ AND verified_at IS NOT NULL AND revoked_at IS NULL;
+ IF FOUND THEN
+  IF v_existing<>p_customer THEN RAISE EXCEPTION 'Identity conflict; review required' USING ERRCODE='23505'; END IF;
+  RETURN p_customer;
+ END IF;
+ INSERT INTO crm.customer_identifiers(tenant_id,customer_id,kind,issuer,normalized_value,verified_at)
+ VALUES(v_tenant,p_customer,p_kind,p_issuer,p_value,now());
+ RETURN p_customer;
+END $expected$ THEN RAISE EXCEPTION 'Unexpected link function body'; END IF;
+END $check$;
+SQL
+[[ "$(runtime a "$(resolve anchor)")" == "$ca" ]]
+[[ "$(runtime b "$(resolve anchor)")" == "$cb" ]]
+[[ "$(runtime a "$(link "$ca" positive-link)")" == "$ca" ]]
+snapshot >"$tmp/upgrade.replay"
+cmp "$tmp/upgrade.after" "$tmp/upgrade.replay"
+echo 'PASS committed 0127 upgrade: two customers, three verified identifiers, exact replay, existing rows and function identity/ACL/RLS/constraints preserved; only two bodies changed'
 gate() {
  if [[ "$1" == module ]]; then
   psql_ci -c "SET statement_timeout='5s'; INSERT INTO platform.tenant_module_grants(tenant_id,module_id,enabled,decided_by,reason) SELECT '$a',module_id,$2,'$actor','Synthetic CRM race' FROM platform.modules WHERE module_key='crm'"
@@ -148,6 +308,10 @@ SQL
   cat "$tmp/$label.w"
  elif grep -Fq '42501:' "$tmp/$label.w"; then
   echo "OBSERVED AUTHORIZATION DENIAL $label"
+  if ! grep -Fq "CRM write permission and enabled module required after identity lock" "$tmp/$label.w"; then
+   unexpected=$((unexpected+1))
+   echo "FAIL missing explicit post-lock guard $label"
+  fi
  else
   unexpected=$((unexpected+1))
   echo "OBSERVED OTHER SQLSTATE $label (not proof of unauthorized mutation)"
