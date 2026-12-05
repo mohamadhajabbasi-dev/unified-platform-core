@@ -2185,3 +2185,10 @@ jobs:
           docker exec "$PG_CONTAINER" psql -X -U postgres -d upc_greenfield_test -v ON_ERROR_STOP=1 -f /tmp/tenant_tariff/fixture.sql
           test "$(docker exec "$PG_CONTAINER" psql -X -qAt -U postgres -d upc_greenfield_test -v ON_ERROR_STOP=1 -c "SELECT to_regclass('platform.tenant_tariff_versions') IS NULL AND NOT EXISTS(SELECT 1 FROM pg_roles WHERE rolname='upc_tariff_executor')")" = t
           echo "PASS prototype DDL and fixture data rolled back"
+
+      - name: Verify actual competing tariff transactions
+        env:
+          PG_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          bash -n db/prototypes/tenant_tariff/concurrency.sh
+          bash db/prototypes/tenant_tariff/concurrency.sh
