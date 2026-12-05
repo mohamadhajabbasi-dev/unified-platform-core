@@ -30,13 +30,29 @@ SELECT n.nspname,p.proname,pg_get_function_identity_arguments(p.oid),p.oid,p.pro
 SELECT n.nspname,c.relname,c.oid,c.relowner,c.relrowsecurity,c.relforcerowsecurity,c.relacl
  FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
  WHERE n.nspname IN ('platform','iam') AND c.relkind IN ('r','v','S') AND NOT(n.nspname='platform' AND c.relname IN ('tenant_module_price_quotes','tenant_module_price_quotes_quote_id_seq')) ORDER BY 1,2;
-SELECT * FROM pg_policies WHERE schemaname IN ('platform','iam') AND NOT(schemaname='platform' AND tablename='tenant_module_price_quotes') ORDER BY schemaname,tablename,policyname;
+SELECT * FROM pg_policies WHERE (schemaname IN ('platform','iam') OR (schemaname='ops' AND tablename='audit_events'))
+ AND NOT(schemaname='platform' AND tablename='tenant_module_price_quotes')
+ AND NOT(schemaname='ops' AND tablename='audit_events' AND policyname='module_quote_audit_insert') ORDER BY schemaname,tablename,policyname;
+-- Ignore only the explicitly added audit INSERT and schema USAGE, not other ACL entries.
+SELECT 'audit-acl',e.grantor,e.grantee,e.privilege_type,e.is_grantable FROM pg_class c
+ CROSS JOIN LATERAL aclexplode(COALESCE(c.relacl,acldefault('r',c.relowner))) e
+ WHERE c.oid='ops.audit_events'::regclass
+ AND NOT(e.grantee='upc_billing_executor'::regrole AND e.privilege_type='INSERT' AND NOT e.is_grantable)
+ ORDER BY 2,3,4,5;
+SELECT 'ops-acl',e.grantor,e.grantee,e.privilege_type,e.is_grantable FROM pg_namespace n
+ CROSS JOIN LATERAL aclexplode(COALESCE(n.nspacl,acldefault('n',n.nspowner))) e
+ WHERE n.nspname='ops'
+ AND NOT(e.grantee='upc_billing_executor'::regrole AND e.privilege_type='USAGE' AND NOT e.is_grantable)
+ ORDER BY 2,3,4,5;
+SELECT oid,relowner,relrowsecurity,relforcerowsecurity FROM pg_class WHERE oid='ops.audit_events'::regclass;
 SQL
 }
 snapshot > "$tmp/prior"
 psql_ci < db/migrations/0129_tenant_module_price_quotes.sql
 snapshot > "$tmp/after"
 cmp "$tmp/prior" "$tmp/after"
+[[ "$(psql_ci -c "SELECT has_schema_privilege('upc_billing_executor','ops','USAGE') AND has_table_privilege('upc_billing_executor','ops.audit_events','INSERT') AND NOT has_table_privilege('upc_billing_executor','ops.audit_events','SELECT,UPDATE,DELETE,TRUNCATE') AND EXISTS(SELECT 1 FROM pg_policies WHERE schemaname='ops' AND tablename='audit_events' AND policyname='module_quote_audit_insert' AND cmd='INSERT' AND roles=ARRAY['upc_billing_executor'::name])")" == t ]]
+echo 'PASS audit ACL delta limited to scoped executor INSERT and ops USAGE; historical policies preserved'
 echo 'PASS committed 0128 prior fixture: all domain rows, existing platform/IAM functions/OIDs/ACL and table ACL/RLS unchanged'
 { printf 'BEGIN;\n'; awk 'seen{print} /^-- 0129 TEST START$/{seen=1}' "$testfile"; } | psql_ci
 snapshot > "$tmp/after-test"

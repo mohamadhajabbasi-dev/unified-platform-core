@@ -54,7 +54,7 @@ DO $$ BEGIN
  OR has_table_privilege('upc_runtime','platform.tenant_module_price_quotes','SELECT,INSERT,UPDATE,DELETE,TRUNCATE')
  OR has_table_privilege('upc_platform_approver','platform.tenant_module_price_quotes','SELECT,INSERT,UPDATE,DELETE,TRUNCATE')
  OR has_table_privilege('upc_billing_executor','platform.tenant_module_price_quotes','UPDATE,DELETE,TRUNCATE')
- OR has_function_privilege('upc_runtime','platform.record_module_price_quote(uuid,text,text,date,date,numeric,text)','EXECUTE')
+ OR has_function_privilege('upc_runtime','platform.record_module_price_quote(uuid,text,text,date,date,numeric,text,bigint)','EXECUTE')
  OR has_function_privilege('upc_runtime','platform.list_module_price_quotes(uuid,date,date)','EXECUTE')
  THEN RAISE EXCEPTION 'FAIL quote ACL/RLS'; END IF;
 END $$;
@@ -67,37 +67,89 @@ CREATE TEMP TABLE quote_prior AS
 SET SESSION AUTHORIZATION upc_paid_menu_admin;
 DO $$
 DECLARE ta uuid:='b0000000-0000-0000-0000-000000000001'; tb uuid:='b0000000-0000-0000-0000-000000000002';
- d date:=(clock_timestamp() AT TIME ZONE 'UTC')::date; first_id bigint; new_id bigint;
+ d date:=(clock_timestamp() AT TIME ZONE 'UTC')::date; first_id uuid; new_id uuid;
 BEGIN
- first_id:=platform.record_module_price_quote(ta,'price-1','commerce',d,d+30,600,'IRR');
- IF platform.record_module_price_quote(ta,'price-1','commerce',d,d+30,600,'IRR')<>first_id THEN RAISE EXCEPTION 'FAIL quote replay'; END IF;
- BEGIN PERFORM platform.record_module_price_quote(ta,'price-1','commerce',d,d+30,601,'IRR'); RAISE EXCEPTION 'FAIL quote conflict';
+ first_id:=platform.record_module_price_quote(ta,'price-1','commerce',d,d+30,600,'IRR',0);
+ IF platform.record_module_price_quote(ta,'price-1','commerce',d,d+30,600,'IRR',0)<>first_id THEN RAISE EXCEPTION 'FAIL quote replay'; END IF;
+ BEGIN PERFORM platform.record_module_price_quote(ta,'price-1','commerce',d,d+30,601,'IRR',0); RAISE EXCEPTION 'FAIL quote conflict';
  EXCEPTION WHEN unique_violation THEN NULL; END;
- PERFORM platform.record_module_price_quote(ta,'price-catalog','catalog',d,d+30,300,'IRR');
- PERFORM platform.record_module_price_quote(tb,'price-1','commerce',d,d+30,900,'IRR');
- PERFORM platform.record_module_price_quote(ta,'price-next','commerce',d+30,d+60,700,'IRR');
- new_id:=platform.record_module_price_quote(ta,'price-revision','commerce',d,d+30,650,'IRR');
- IF new_id=first_id OR platform.record_module_price_quote(ta,'price-1','commerce',d,d+30,600,'IRR')<>first_id
+ PERFORM platform.record_module_price_quote(ta,'price-catalog','catalog',d,d+30,300,'IRR',0);
+ PERFORM platform.record_module_price_quote(tb,'price-1','commerce',d,d+30,900,'IRR',0);
+ PERFORM platform.record_module_price_quote(ta,'price-next','commerce',d+30,d+60,700,'IRR',0);
+ BEGIN PERFORM platform.record_module_price_quote(ta,'stale','commerce',d,d+30,650,'IRR',0);
+ RAISE EXCEPTION 'FAIL stale quote'; EXCEPTION WHEN serialization_failure THEN NULL; END;
+ new_id:=platform.record_module_price_quote(ta,'price-revision','commerce',d,d+30,650,'IRR',1);
+ IF new_id=first_id OR platform.record_module_price_quote(ta,'price-1','commerce',d,d+30,600,'IRR',0)<>first_id
  OR (SELECT array_agg(module_key||':'||amount::text ORDER BY module_key) FROM platform.list_module_price_quotes(ta,d,d+30))
  IS DISTINCT FROM ARRAY['catalog:300.0000','commerce:650.0000']::text[]
  OR (SELECT quote_id FROM platform.list_module_price_quotes(ta,d,d+30) WHERE module_key='commerce')<>new_id
+ OR (SELECT revision FROM platform.list_module_price_quotes(ta,d,d+30) WHERE module_key='commerce') IS DISTINCT FROM 2::bigint
  OR (SELECT amount FROM platform.list_module_price_quotes(tb,d,d+30)) IS DISTINCT FROM 900::numeric
  OR (SELECT amount FROM platform.list_module_price_quotes(ta,d+30,d+60)) IS DISTINCT FROM 700::numeric
  OR EXISTS(SELECT 1 FROM platform.list_module_price_quotes(ta,d,d+29))
  THEN RAISE EXCEPTION 'FAIL exact term/revision/tenant pricing'; END IF;
- BEGIN PERFORM platform.record_module_price_quote(ta,'bad','commerce',d,d+30,-1,'IRR'); RAISE EXCEPTION 'FAIL negative quote'; EXCEPTION WHEN invalid_parameter_value THEN NULL; END;
- BEGIN PERFORM platform.record_module_price_quote(ta,'bad','commerce',d,d+30,'NaN','IRR'); RAISE EXCEPTION 'FAIL NaN'; EXCEPTION WHEN invalid_parameter_value THEN NULL; END;
- BEGIN PERFORM platform.record_module_price_quote(ta,'bad','commerce',d,d+30,1.00001,'IRR'); RAISE EXCEPTION 'FAIL precision'; EXCEPTION WHEN invalid_parameter_value THEN NULL; END;
- BEGIN PERFORM platform.record_module_price_quote(ta,'bad','commerce',d,d+30,1,'irr'); RAISE EXCEPTION 'FAIL currency'; EXCEPTION WHEN invalid_parameter_value THEN NULL; END;
- BEGIN PERFORM platform.record_module_price_quote(ta,'bad','commerce',d,d,1,'IRR'); RAISE EXCEPTION 'FAIL empty term'; EXCEPTION WHEN invalid_parameter_value THEN NULL; END;
- BEGIN PERFORM platform.record_module_price_quote(ta,'bad','unknown-module',d,d+30,1,'IRR'); RAISE EXCEPTION 'FAIL unknown module'; EXCEPTION WHEN foreign_key_violation THEN NULL; END;
- BEGIN PERFORM platform.record_module_price_quote('00000000-0000-0000-0000-000000000001','bad','commerce',d,d+30,1,'IRR'); RAISE EXCEPTION 'FAIL unknown tenant'; EXCEPTION WHEN foreign_key_violation THEN NULL; END;
+ BEGIN PERFORM platform.record_module_price_quote(ta,'bad','commerce',d,d+30,-1,'IRR',0); RAISE EXCEPTION 'FAIL negative quote'; EXCEPTION WHEN invalid_parameter_value THEN NULL; END;
+ BEGIN PERFORM platform.record_module_price_quote(ta,'bad','commerce',d,d+30,'NaN','IRR',0); RAISE EXCEPTION 'FAIL NaN'; EXCEPTION WHEN invalid_parameter_value THEN NULL; END;
+ BEGIN PERFORM platform.record_module_price_quote(ta,'bad','commerce',d,d+30,1.00001,'IRR',0); RAISE EXCEPTION 'FAIL precision'; EXCEPTION WHEN invalid_parameter_value THEN NULL; END;
+ BEGIN PERFORM platform.record_module_price_quote(ta,'bad','commerce',d,d+30,1,'irr',0); RAISE EXCEPTION 'FAIL currency'; EXCEPTION WHEN invalid_parameter_value THEN NULL; END;
+ BEGIN PERFORM platform.record_module_price_quote(ta,'bad','commerce',d,d,1,'IRR',0); RAISE EXCEPTION 'FAIL empty term'; EXCEPTION WHEN invalid_parameter_value THEN NULL; END;
+ BEGIN PERFORM platform.record_module_price_quote(ta,'bad','unknown-module',d,d+30,1,'IRR',0); RAISE EXCEPTION 'FAIL unknown module'; EXCEPTION WHEN foreign_key_violation THEN NULL; END;
+ BEGIN PERFORM platform.record_module_price_quote('00000000-0000-0000-0000-000000000001','bad','commerce',d,d+30,1,'IRR',0); RAISE EXCEPTION 'FAIL unknown tenant'; EXCEPTION WHEN foreign_key_violation THEN NULL; END;
 END $$;
 RESET SESSION AUTHORIZATION;
+-- Adapted from the tariff audit-failure fixture: reject after the quote INSERT.
+CREATE FUNCTION ops.quote_fixture_reject_audit() RETURNS trigger LANGUAGE plpgsql SET search_path=pg_catalog AS $$
+BEGIN
+ IF NEW.entity_type='platform.tenant_module_price_quotes' THEN RAISE EXCEPTION 'Synthetic quote audit rejection'; END IF;
+ RETURN NEW;
+END $$;
+CREATE TRIGGER quote_fixture_reject_audit BEFORE INSERT ON ops.audit_events
+ FOR EACH ROW EXECUTE FUNCTION ops.quote_fixture_reject_audit();
+SET SESSION AUTHORIZATION upc_paid_menu_admin;
+DO $$
+DECLARE d date:=(clock_timestamp() AT TIME ZONE 'UTC')::date;
+BEGIN
+ BEGIN
+  PERFORM platform.record_module_price_quote('b0000000-0000-0000-0000-000000000001','audit-failure','commerce',d,d+30,660,'IRR',2);
+  RAISE EXCEPTION 'FAIL audit rejection did not occur';
+ EXCEPTION WHEN raise_exception THEN
+  IF SQLERRM<>'Synthetic quote audit rejection' THEN RAISE; END IF;
+ END;
+ IF (SELECT revision FROM platform.list_module_price_quotes('b0000000-0000-0000-0000-000000000001',d,d+30) WHERE module_key='commerce') IS DISTINCT FROM 2::bigint
+ THEN RAISE EXCEPTION 'FAIL quote persisted despite audit rejection'; END IF;
+END $$;
+RESET SESSION AUTHORIZATION;
+DROP TRIGGER quote_fixture_reject_audit ON ops.audit_events;
+DROP FUNCTION ops.quote_fixture_reject_audit();
+DO $$ BEGIN
+ IF EXISTS(SELECT 1 FROM platform.tenant_module_price_quotes WHERE request_key='audit-failure')
+ OR (SELECT count(*) FROM ops.audit_events WHERE entity_type='platform.tenant_module_price_quotes')<>5
+ THEN RAISE EXCEPTION 'FAIL audit failure did not roll back'; END IF;
+END $$;
+SET SESSION AUTHORIZATION upc_paid_menu_admin;
+DO $$
+DECLARE d date:=(clock_timestamp() AT TIME ZONE 'UTC')::date;
+BEGIN
+ PERFORM platform.record_module_price_quote('b0000000-0000-0000-0000-000000000001','audit-failure','commerce',d,d+30,660,'IRR',2);
+END $$;
+RESET SESSION AUTHORIZATION;
+-- Another active superadmin cannot claim the original actor's request key.
+UPDATE iam.platform_staff_assignments SET is_superadmin=true WHERE login_role='upc_paid_menu_staff';
+SET SESSION AUTHORIZATION upc_paid_menu_staff;
+DO $$
+DECLARE d date:=(clock_timestamp() AT TIME ZONE 'UTC')::date;
+BEGIN
+ BEGIN
+  PERFORM platform.record_module_price_quote('b0000000-0000-0000-0000-000000000001','price-1','commerce',d,d+30,600,'IRR',0);
+  RAISE EXCEPTION 'FAIL different actor replay accepted';
+ EXCEPTION WHEN unique_violation THEN NULL; END;
+END $$;
+RESET SESSION AUTHORIZATION;
+UPDATE iam.platform_staff_assignments SET is_superadmin=false WHERE login_role='upc_paid_menu_staff';
 SET SESSION AUTHORIZATION upc_paid_menu_a;
 DO $$ BEGIN
  BEGIN PERFORM platform.list_module_price_quotes(iam.current_tenant_id(),current_date,current_date+30); RAISE EXCEPTION 'FAIL runtime list'; EXCEPTION WHEN insufficient_privilege THEN NULL; END;
- BEGIN PERFORM platform.record_module_price_quote(iam.current_tenant_id(),'denied','commerce',current_date,current_date+30,1,'IRR'); RAISE EXCEPTION 'FAIL runtime record'; EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+ BEGIN PERFORM platform.record_module_price_quote(iam.current_tenant_id(),'denied','commerce',current_date,current_date+30,1,'IRR',0); RAISE EXCEPTION 'FAIL runtime record'; EXCEPTION WHEN insufficient_privilege THEN NULL; END;
  IF EXISTS(SELECT 1 FROM platform.current_paid_module_status()) THEN RAISE EXCEPTION 'FAIL price created paid entitlement'; END IF;
 END $$;
 RESET SESSION AUTHORIZATION;
@@ -111,18 +163,20 @@ RESET SESSION AUTHORIZATION;
 SET SESSION AUTHORIZATION upc_paid_menu_staff;
 DO $$ BEGIN
  BEGIN PERFORM platform.list_module_price_quotes('b0000000-0000-0000-0000-000000000001',current_date,current_date+30); RAISE EXCEPTION 'FAIL staff list'; EXCEPTION WHEN insufficient_privilege THEN NULL; END;
- BEGIN PERFORM platform.record_module_price_quote('b0000000-0000-0000-0000-000000000001','denied','commerce',current_date,current_date+30,1,'IRR'); RAISE EXCEPTION 'FAIL staff record'; EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+ BEGIN PERFORM platform.record_module_price_quote('b0000000-0000-0000-0000-000000000001','denied','commerce',current_date,current_date+30,1,'IRR',0); RAISE EXCEPTION 'FAIL staff record'; EXCEPTION WHEN insufficient_privilege THEN NULL; END;
 END $$;
 RESET SESSION AUTHORIZATION;
 UPDATE iam.platform_staff_assignments SET revoked_at=clock_timestamp() WHERE login_role='upc_paid_menu_admin';
 SET SESSION AUTHORIZATION upc_paid_menu_admin;
 DO $$ BEGIN
  BEGIN PERFORM platform.list_module_price_quotes('b0000000-0000-0000-0000-000000000001',current_date,current_date+30); RAISE EXCEPTION 'FAIL revoked list'; EXCEPTION WHEN insufficient_privilege THEN NULL; END;
- BEGIN PERFORM platform.record_module_price_quote('b0000000-0000-0000-0000-000000000001','price-1','commerce',current_date,current_date+30,600,'IRR'); RAISE EXCEPTION 'FAIL revoked replay'; EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+ BEGIN PERFORM platform.record_module_price_quote('b0000000-0000-0000-0000-000000000001','price-1','commerce',current_date,current_date+30,600,'IRR',0); RAISE EXCEPTION 'FAIL revoked replay'; EXCEPTION WHEN insufficient_privilege THEN NULL; END;
 END $$;
 RESET SESSION AUTHORIZATION;
 DO $$ BEGIN
- IF (SELECT count(*) FROM platform.tenant_module_price_quotes)<>5
+ IF (SELECT count(*) FROM platform.tenant_module_price_quotes)<>6
+ OR (SELECT count(*) FROM ops.audit_events WHERE entity_type='platform.tenant_module_price_quotes')<>6
+ OR EXISTS(SELECT 1 FROM platform.tenant_module_price_quotes q WHERE (SELECT count(*) FROM ops.audit_events a WHERE a.tenant_id=q.tenant_id AND a.entity_id=q.quote_id AND a.actor_user_id=q.quoted_by AND a.event_type='module-price-version-appended' AND a.entity_type='platform.tenant_module_price_quotes')<>1)
  OR NOT EXISTS(SELECT 1 FROM platform.tenant_module_price_quotes WHERE request_key='price-1' AND amount=600)
  OR EXISTS(SELECT 1 FROM platform.tenant_module_price_quotes WHERE quoted_by<>'b1000000-0000-0000-0000-000000000001')
  THEN RAISE EXCEPTION 'FAIL immutable quote history or actor'; END IF;
@@ -139,4 +193,4 @@ DO $$ BEGIN
  THEN RAISE EXCEPTION 'FAIL historical billing/entitlement or tenant finance mutated'; END IF;
 END $$;
 ROLLBACK;
-\echo PASS synthetic module price quotes: exact tenant/module/term prices, revisions and retry, authority and isolation, immutable billing and entitlements
+\echo PASS synthetic module price quotes: exact tenant/module/term prices, expected revision, actor-bound retry, exact shared audit and audit-failure rollback, authority and isolation, immutable billing and entitlements
