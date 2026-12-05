@@ -1,0 +1,73 @@
+
+-- Separate candidate API: atomic multi-module tenant proposal, using the
+-- existing single-line append contract. No duplicate storage or audit ledger.
+-- Each line has its own immutable request UUID and expected stream revision.
+CREATE FUNCTION platform.append_tenant_tariff_batch(p_tenant uuid,p_lines jsonb)
+RETURNS TABLE(request_id uuid,version_id uuid)
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $batch$
+DECLARE actor uuid:=platform.require_tariff_approver(); n integer;
+ item jsonb; line record; r uuid; m uuid; k text; days integer;
+BEGIN
+ IF p_tenant IS NULL OR p_lines IS NULL OR jsonb_typeof(p_lines)<>'array'
+ THEN RAISE EXCEPTION 'Invalid tariff batch' USING ERRCODE='22023'; END IF;
+ n:=jsonb_array_length(p_lines);
+ IF n<1 OR n>40 THEN RAISE EXCEPTION 'Invalid tariff batch size' USING ERRCODE='22023'; END IF;
+ FOR item IN SELECT value FROM jsonb_array_elements(p_lines) LOOP
+  IF jsonb_typeof(item)<>'object' THEN
+   RAISE EXCEPTION 'Invalid tariff batch line' USING ERRCODE='22023'; END IF;
+  IF NOT (item ?& ARRAY['moduleId','period','customDays','expectedRevision','requestId','priceState',
+   'amount','currency','unit','fixedDiscount','percentDiscount','startsOn','endsBefore','reason'])
+   OR EXISTS(SELECT 1 FROM jsonb_object_keys(item) x(key)
+     WHERE x.key NOT IN ('moduleId','period','customDays','expectedRevision','requestId','priceState',
+      'amount','currency','unit','fixedDiscount','percentDiscount','startsOn','endsBefore','reason'))
+   OR EXISTS(SELECT 1 FROM jsonb_each(item) x(key,value)
+     WHERE CASE WHEN x.key IN ('customDays','expectedRevision') THEN jsonb_typeof(x.value)<>'number'
+      WHEN x.key IN ('amount','fixedDiscount','percentDiscount') THEN jsonb_typeof(x.value) NOT IN ('number','null')
+      ELSE jsonb_typeof(x.value)<>'string' END)
+  THEN RAISE EXCEPTION 'Invalid tariff batch line shape' USING ERRCODE='22023'; END IF;
+  IF (item->>'requestId')::uuid='00000000-0000-0000-0000-000000000000'::uuid
+   OR (item->>'moduleId')::uuid='00000000-0000-0000-0000-000000000000'::uuid
+   OR (item->>'customDays') !~ '^(0|[1-9][0-9]*)$'
+   OR (item->>'expectedRevision') !~ '^(0|[1-9][0-9]*)$'
+   OR (item->>'startsOn') !~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
+   OR (item->>'endsBefore') !~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
+  THEN RAISE EXCEPTION 'Invalid tariff batch identity or date' USING ERRCODE='22023'; END IF;
+ END LOOP;
+ -- Typed identities prevent aliases from defeating duplicate detection.
+ IF EXISTS(SELECT 1 FROM jsonb_array_elements(p_lines) j(x)
+   GROUP BY (x->>'requestId')::uuid HAVING count(*)>1)
+ OR EXISTS(SELECT 1 FROM jsonb_array_elements(p_lines) j(x)
+   GROUP BY (x->>'moduleId')::uuid,x->>'period',(x->>'customDays')::integer HAVING count(*)>1)
+ THEN RAISE EXCEPTION 'Duplicate tariff batch scope or request' USING ERRCODE='22023'; END IF;
+ -- Lock every request first, then every stream in deterministic order.
+ -- Reentrant transaction locks in append_tenant_tariff are intentional.
+ FOR r IN SELECT DISTINCT (x->>'requestId')::uuid FROM jsonb_array_elements(p_lines) j(x) ORDER BY 1 LOOP
+  PERFORM pg_advisory_xact_lock(hashtextextended(jsonb_build_array('tenant-tariff-request',p_tenant,r)::text,0));
+ END LOOP;
+ FOR m,k,days IN SELECT (x->>'moduleId')::uuid,x->>'period',(x->>'customDays')::integer
+  FROM jsonb_array_elements(p_lines) j(x) ORDER BY 1,2,3 LOOP
+  PERFORM pg_advisory_xact_lock(hashtextextended(jsonb_build_array('tenant-tariff-stream',p_tenant,m,k,days)::text,0));
+ END LOOP;
+ IF platform.require_tariff_approver() IS DISTINCT FROM actor THEN
+  RAISE EXCEPTION 'Tariff authority changed after batch lock' USING ERRCODE='42501'; END IF;
+ -- Disallow mixing a previously committed request with a new one. An
+ -- entire exact replay is permitted; a partial replay cannot append new rows.
+ SELECT count(*) INTO n FROM platform.tenant_tariff_versions v
+ WHERE v.tenant_id=p_tenant AND v.request_id IN
+  (SELECT (x->>'requestId')::uuid FROM jsonb_array_elements(p_lines) j(x));
+ IF n<>0 AND n<>jsonb_array_length(p_lines) THEN
+  RAISE EXCEPTION 'Partial tariff batch replay' USING ERRCODE='23505'; END IF;
+ FOR line IN SELECT x FROM jsonb_array_elements(p_lines) j(x)
+  ORDER BY (x->>'moduleId')::uuid,x->>'period',(x->>'customDays')::integer LOOP
+  request_id:=(line.x->>'requestId')::uuid;
+  version_id:=platform.append_tenant_tariff(p_tenant,(line.x->>'moduleId')::uuid,line.x->>'period',
+   (line.x->>'customDays')::integer,(line.x->>'expectedRevision')::bigint,request_id,
+   line.x->>'priceState',(line.x->>'amount')::numeric,line.x->>'currency',line.x->>'unit',
+   (line.x->>'fixedDiscount')::numeric,(line.x->>'percentDiscount')::numeric,
+   (line.x->>'startsOn')::date,(line.x->>'endsBefore')::date,line.x->>'reason');
+  RETURN NEXT;
+ END LOOP;
+END $batch$;
+ALTER FUNCTION platform.append_tenant_tariff_batch(uuid,jsonb) OWNER TO upc_tariff_executor;
+REVOKE ALL ON FUNCTION platform.append_tenant_tariff_batch(uuid,jsonb) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION platform.append_tenant_tariff_batch(uuid,jsonb) TO upc_tariff_approver;

@@ -2192,3 +2192,10 @@ jobs:
         run: |
           bash -n db/prototypes/tenant_tariff/concurrency.sh
           bash db/prototypes/tenant_tariff/concurrency.sh
+
+      - name: Verify atomic multi-module tariff batch
+        env:
+          PG_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          docker exec "$PG_CONTAINER" psql -X -U postgres -d upc_greenfield_test -v ON_ERROR_STOP=1 -f /tmp/tenant_tariff/batch-fixture.sql
+          test "$(docker exec "$PG_CONTAINER" psql -X -qAt -U postgres -d upc_greenfield_test -v ON_ERROR_STOP=1 -c "SELECT count(*)=4 FROM platform.tenant_tariff_versions")" = t
