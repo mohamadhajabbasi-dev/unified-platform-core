@@ -2181,3 +2181,5 @@ jobs:
         run: |
           bash -n db/tests/upgrade/0128_current_paid_module_status.sh
           bash db/tests/upgrade/0128_current_paid_module_status.sh
+          bash -n db/prototypes/module_authorization/rehearsal.sh
+          bash db/prototypes/module_authorization/rehearsal.sh
