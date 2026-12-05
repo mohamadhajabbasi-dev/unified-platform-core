@@ -91,3 +91,8 @@ snapshot >"$tmp/after-expiry"
 cmp "$tmp/before" "$tmp/after-expiry"
 [[ "$(psql_ci -c "SELECT count(*) FROM pg_policies WHERE policyname IN ('synthetic_paid_catalog_gate','synthetic_paid_inventory_gate','synthetic_paid_content_gate','synthetic_paid_sales_gate')")" == 0 ]]
 echo 'PASS expiry rehearsal leaves prior domain/pricing/IAM rows and original policies unchanged'
+psql_ci < db/prototypes/delegated_roles/executor_expiry_fixture.sql
+snapshot >"$tmp/after-executor-expiry"
+cmp "$tmp/before" "$tmp/after-executor-expiry"
+[[ "$(psql_ci -c "SELECT NOT EXISTS(SELECT 1 FROM pg_policies WHERE policyname IN ('synthetic_executor_paid','synthetic_runtime_only_expiry')) AND NOT EXISTS(SELECT 1 FROM pg_proc WHERE oid IN ('catalog.register_attribute_definition(text,text)'::regprocedure,'crm.register_customer_tag(text,text)'::regprocedure,'sales.register_shipping_method(text,text)'::regprocedure) AND prosrc LIKE '%has_paid_entitlement%')")" == t ]]
+echo 'PASS executor expiry rollback preserves prior rows and original writer gates'
