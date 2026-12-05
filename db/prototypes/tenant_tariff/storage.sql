@@ -8,6 +8,7 @@ END $$;
 
 CREATE ROLE upc_tariff_executor NOLOGIN NOSUPERUSER NOBYPASSRLS;
 CREATE ROLE upc_tariff_approver NOLOGIN NOSUPERUSER NOBYPASSRLS;
+CREATE ROLE upc_global_tariff_approver NOLOGIN NOSUPERUSER NOBYPASSRLS;
 -- Explicit tenant override versions only. No global tariff, product mapping,
 -- copied module catalog, financial ledger or automatic entitlement.
 CREATE TABLE platform.tenant_tariff_versions (
@@ -91,7 +92,10 @@ LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
 DECLARE actor uuid:=platform.require_tariff_approver(); prior platform.tenant_tariff_versions%ROWTYPE;
  current_revision bigint; v_id uuid;
 BEGIN
- IF p_tenant IS NULL OR p_module IS NULL OR p_request IS NULL OR p_expected IS NULL
+ -- NULL is reserved for an explicitly authorized global prototype wrapper.
+ IF p_tenant IS NULL AND (p_batch IS NOT NULL OR NOT pg_has_role(session_user,'upc_global_tariff_approver','MEMBER')) THEN
+  RAISE EXCEPTION 'Explicit global tariff authority required' USING ERRCODE='42501'; END IF;
+ IF p_module IS NULL OR p_request IS NULL OR p_expected IS NULL
  OR p_request='00000000-0000-0000-0000-000000000000'::uuid
  OR p_batch='00000000-0000-0000-0000-000000000000'::uuid
  OR p_expected<0 OR p_expected=9223372036854775807 OR p_period IS NULL OR p_days IS NULL
@@ -114,7 +118,9 @@ BEGIN
  PERFORM pg_advisory_xact_lock(hashtextextended(jsonb_build_array('tenant-tariff-stream',p_tenant,p_module,p_period,p_days)::text,0));
  IF platform.require_tariff_approver() IS DISTINCT FROM actor THEN
   RAISE EXCEPTION 'Tariff authority changed after lock' USING ERRCODE='42501'; END IF;
- SELECT * INTO prior FROM platform.tenant_tariff_versions WHERE tenant_id=p_tenant AND request_id=p_request;
+ IF p_tenant IS NULL AND NOT pg_has_role(session_user,'upc_global_tariff_approver','MEMBER') THEN
+  RAISE EXCEPTION 'Global tariff authority changed after lock' USING ERRCODE='42501'; END IF;
+ SELECT * INTO prior FROM platform.tenant_tariff_versions WHERE tenant_id IS NOT DISTINCT FROM p_tenant AND request_id=p_request;
  IF FOUND THEN
   IF ROW(prior.batch_id,prior.module_id,prior.period,prior.custom_days,prior.revision,prior.recorded_by,prior.price_state,
     prior.amount,prior.currency,prior.unit,prior.fixed_discount,prior.percent_discount,prior.valid_during,prior.reason)
@@ -133,7 +139,7 @@ BEGIN
   ELSE p_start+p_days END)
  THEN RAISE EXCEPTION 'Tariff period mismatch' USING ERRCODE='22023'; END IF;
  SELECT COALESCE(max(revision),0) INTO current_revision FROM platform.tenant_tariff_versions
- WHERE tenant_id=p_tenant AND module_id=p_module AND period=p_period AND custom_days=p_days;
+ WHERE tenant_id IS NOT DISTINCT FROM p_tenant AND module_id=p_module AND period=p_period AND custom_days=p_days;
  IF current_revision<>p_expected THEN
   RAISE EXCEPTION 'Stale tariff revision' USING ERRCODE='40001'; END IF;
  -- No cross-period aggregation or implicit grant; highest effective revision
@@ -156,10 +162,12 @@ CREATE FUNCTION platform.append_tenant_tariff(
  p_tenant uuid,p_module uuid,p_period text,p_days integer,p_expected bigint,p_request uuid,
  p_state text,p_amount numeric,p_currency text,p_unit text,p_fixed numeric,p_percent numeric,
  p_start date,p_end date,p_reason text) RETURNS uuid
-LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog AS $single$
- SELECT platform.append_tenant_tariff_internal(p_tenant,p_module,p_period,p_days,p_expected,p_request,
- p_state,p_amount,p_currency,p_unit,p_fixed,p_percent,p_start,p_end,p_reason,NULL::uuid)
-$single$;
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $single$
+BEGIN
+ IF p_tenant IS NULL THEN RAISE EXCEPTION 'Tenant scope required' USING ERRCODE='22023'; END IF;
+ RETURN platform.append_tenant_tariff_internal(p_tenant,p_module,p_period,p_days,p_expected,p_request,
+ p_state,p_amount,p_currency,p_unit,p_fixed,p_percent,p_start,p_end,p_reason,NULL::uuid);
+END $single$;
 ALTER FUNCTION platform.append_tenant_tariff(uuid,uuid,text,integer,bigint,uuid,text,numeric,text,text,numeric,numeric,date,date,text)
  OWNER TO upc_tariff_executor;
 REVOKE ALL ON FUNCTION platform.append_tenant_tariff(uuid,uuid,text,integer,bigint,uuid,text,numeric,text,text,numeric,numeric,date,date,text) FROM PUBLIC;
