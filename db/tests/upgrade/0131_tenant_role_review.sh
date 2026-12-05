@@ -22,20 +22,45 @@ SELECT n.nspname,c.relname,c.oid,c.relowner,c.relrowsecurity,c.relforcerowsecuri
 SELECT * FROM pg_policies WHERE schemaname IN ('platform','iam','ops') ORDER BY schemaname,tablename,policyname;
 SELECT n.nspname,c.relname,a.attname,e.grantor,e.grantee,e.privilege_type,e.is_grantable
  FROM pg_attribute a JOIN pg_class c ON c.oid=a.attrelid JOIN pg_namespace n ON n.oid=c.relnamespace
- CROSS JOIN LATERAL aclexplode(COALESCE(a.attacl,'{}'::aclitem[])) e
+ -- aclexplode rejects zero-dimensional empty ACL arrays; NULL denotes no column grants.
+ CROSS JOIN LATERAL aclexplode(CASE WHEN cardinality(a.attacl)>0 THEN a.attacl ELSE NULL::aclitem[] END) e
  WHERE n.nspname IN ('platform','iam','ops') AND a.attnum>0 AND NOT a.attisdropped
  AND NOT(n.nspname='iam' AND ((c.relname='memberships' AND a.attname IN ('tenant_id','user_id')) OR (c.relname='roles' AND a.attname IN ('tenant_id','role_id','role_key')))
  AND e.grantee='upc_policy_reader'::regrole AND e.privilege_type='SELECT' AND NOT e.is_grantable)
  ORDER BY 1,2,3,4,5,6,7;
 SQL
 }
+# Record the exact explicitly granted column privileges separately. No empty
+# ACL is synthesized, and no grantor/grantee/option mismatch is ignored.
+reader_column_grants() {
+ psql_ci <<'SQL'
+SELECT c.relname,a.attname,e.grantor,e.grantee,e.privilege_type,e.is_grantable
+ FROM pg_attribute a JOIN pg_class c ON c.oid=a.attrelid JOIN pg_namespace n ON n.oid=c.relnamespace
+ CROSS JOIN LATERAL aclexplode(CASE WHEN cardinality(a.attacl)>0 THEN a.attacl ELSE NULL::aclitem[] END) e
+ WHERE n.nspname='iam' AND c.relname IN ('memberships','roles')
+ AND a.attnum>0 AND NOT a.attisdropped AND e.grantee='upc_policy_reader'::regrole
+ ORDER BY 1,2,3,4,5,6;
+SQL
+}
+reader_column_grants >"$tmp/grants-before"
+[[ ! -s "$tmp/grants-before" ]]
 snapshot >"$tmp/before"
 psql_ci < db/migrations/0131_tenant_role_review.sql
 snapshot >"$tmp/after"
 cmp "$tmp/before" "$tmp/after"
+reader_column_grants >"$tmp/grants-after"
+psql_ci <<'SQL' >"$tmp/grants-expected"
+SELECT v.relname,v.attname,c.relowner,'upc_policy_reader'::regrole::oid,'SELECT',false
+ FROM (VALUES ('memberships','tenant_id'),('memberships','user_id'),('roles','tenant_id'),('roles','role_id'),('roles','role_key')) v(relname,attname)
+ JOIN pg_class c ON c.relname=v.relname JOIN pg_namespace n ON n.oid=c.relnamespace AND n.nspname='iam'
+ ORDER BY 1,2;
+SQL
+cmp "$tmp/grants-expected" "$tmp/grants-after"
 [[ "$(psql_ci -c "SELECT (SELECT count(*) FROM iam.permissions WHERE permission_key='tenant.members.roles.read')=1 AND NOT EXISTS(SELECT 1 FROM iam.role_grants WHERE permission_key='tenant.members.roles.read') AND has_column_privilege('upc_policy_reader','iam.memberships','user_id','SELECT') AND has_column_privilege('upc_policy_reader','iam.roles','role_key','SELECT')")" == t ]]
 echo 'PASS 0131 exact prior domain/pricing rows, existing functions, ACL/RLS preserved except explicit permission and five reader column grants'
 { printf 'BEGIN;\n'; awk 'seen{print} /^-- 0131 TEST START$/{seen=1}' db/tests/0131_tenant_role_review.sql; } | psql_ci
 snapshot >"$tmp/after-test"
 cmp "$tmp/before" "$tmp/after-test"
+reader_column_grants >"$tmp/grants-after-test"
+cmp "$tmp/grants-expected" "$tmp/grants-after-test"
 echo 'PASS 0131 review test rollback preserves populated prior pricing/billing/IAM facts'
