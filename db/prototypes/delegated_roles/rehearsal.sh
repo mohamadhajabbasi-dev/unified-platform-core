@@ -76,3 +76,8 @@ psql_ci < db/prototypes/delegated_roles/business_fixture.sql
 snapshot >"$tmp/after-business"
 cmp "$tmp/before" "$tmp/after-business"
 echo 'PASS business fixture rollback preserves prior domain and pricing rows'
+psql_ci < db/prototypes/delegated_roles/expiry_fixture.sql
+snapshot >"$tmp/after-expiry"
+cmp "$tmp/before" "$tmp/after-expiry"
+[[ "$(psql_ci -c "SELECT count(*) FROM pg_policies WHERE policyname IN ('synthetic_paid_catalog_gate','synthetic_paid_inventory_gate','synthetic_paid_content_gate','synthetic_paid_sales_gate')")" == 0 ]]
+echo 'PASS expiry rehearsal leaves prior domain/pricing/IAM rows and original policies unchanged'
