@@ -1988,6 +1988,8 @@ jobs:
           --health-retries 12
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
       - name: Validate migration IDs and matching SQL tests
         run: python3 db/check_migrations.py
       - name: Diagnose CRM identity authorization after actual waits
@@ -1995,7 +1997,8 @@ jobs:
           PG_CONTAINER: ${{ job.services.postgres.id }}
         run: |
           bash -n db/tests/concurrency/crm_identity_authorization_review.sh
-          bash db/tests/concurrency/crm_identity_authorization_review.sh
+          bash -n db/ci/run_historical_crm_identity_rehearsal.sh
+          bash db/ci/run_historical_crm_identity_rehearsal.sh
 
 
   tenant-bank-statement-restore-rehearsal:
