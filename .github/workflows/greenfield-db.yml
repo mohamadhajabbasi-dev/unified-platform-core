@@ -2207,3 +2207,5 @@ jobs:
         run: |
           bash -n db/tests/upgrade/0129_tenant_module_price_quotes.sh
           bash db/tests/upgrade/0129_tenant_module_price_quotes.sh
+          bash -n db/tests/upgrade/0129_quote_concurrency_diagnostic.sh
+          bash db/tests/upgrade/0129_quote_concurrency_diagnostic.sh
