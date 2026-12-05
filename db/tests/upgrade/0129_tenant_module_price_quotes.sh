@@ -26,7 +26,7 @@ SELECT format('SELECT %L,COALESCE(jsonb_agg(to_jsonb(t) ORDER BY to_jsonb(t)::te
 SELECT n.nspname,p.proname,pg_get_function_identity_arguments(p.oid),p.oid,p.proowner,p.proacl,pg_get_functiondef(p.oid)
  FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
  WHERE n.nspname IN ('platform','iam') AND p.prokind='f'
- AND NOT(n.nspname='platform' AND p.proname IN ('record_module_price_quote','list_module_price_quotes')) ORDER BY 1,2,3;
+ AND NOT(n.nspname='platform' AND p.proname IN ('record_module_price_quote','list_module_price_quotes','record_module_price_quote_batch','list_module_price_quote_history')) ORDER BY 1,2,3;
 SELECT n.nspname,c.relname,c.oid,c.relowner,c.relrowsecurity,c.relforcerowsecurity,c.relacl
  FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
  WHERE n.nspname IN ('platform','iam') AND c.relkind IN ('r','v','S') AND NOT(n.nspname='platform' AND c.relname IN ('tenant_module_price_quotes','tenant_module_price_quotes_quote_id_seq')) ORDER BY 1,2;

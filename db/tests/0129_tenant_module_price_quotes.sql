@@ -192,5 +192,124 @@ DO $$ BEGIN
  OR EXISTS(SELECT 1 FROM finance.journal_entries) OR EXISTS(SELECT 1 FROM sales.payments)
  THEN RAISE EXCEPTION 'FAIL historical billing/entitlement or tenant finance mutated'; END IF;
 END $$;
+-- Additional batch/history checks, after all original single-line assertions.
+-- Reuse the earlier committed synthetic tenant/billing fixture.
+UPDATE iam.platform_staff_assignments SET revoked_at=NULL WHERE login_role='upc_paid_menu_admin';
+CREATE TEMP TABLE quote_batch_prior AS SELECT to_jsonb(q) row FROM platform.tenant_module_price_quotes q;
+CREATE TEMP TABLE quote_batch_audit_prior AS SELECT to_jsonb(a) row FROM ops.audit_events a;
+CREATE FUNCTION ops.quote_fixture_reject_second_batch_audit() RETURNS trigger
+LANGUAGE plpgsql SET search_path=pg_catalog AS $audit$
+BEGIN
+ IF NEW.entity_type='platform.tenant_module_price_quotes' AND
+  (SELECT count(*) FROM platform.tenant_module_price_quotes q WHERE q.tenant_id=NEW.tenant_id AND q.request_key IN ('batch-a','batch-b'))=2
+ THEN RAISE EXCEPTION 'Synthetic second batch audit rejection'; END IF;
+ RETURN NEW;
+END $audit$;
+CREATE TRIGGER quote_fixture_reject_second_batch_audit BEFORE INSERT ON ops.audit_events
+ FOR EACH ROW EXECUTE FUNCTION ops.quote_fixture_reject_second_batch_audit();
+SET SESSION AUTHORIZATION upc_paid_menu_admin;
+DO $batch$
+DECLARE a uuid:='b0000000-0000-0000-0000-000000000001'; b uuid:='b0000000-0000-0000-0000-000000000002';
+ d date:=(clock_timestamp() AT TIME ZONE 'UTC')::date; x jsonb; y jsonb;
+BEGIN
+ IF (SELECT array_agg(h.amount ORDER BY h.revision DESC) FROM platform.list_module_price_quote_history(a,'commerce',d,d+30,NULL,2) h)
+ IS DISTINCT FROM ARRAY[660,650]::numeric[]
+ OR (SELECT array_agg(h.amount ORDER BY h.revision DESC) FROM platform.list_module_price_quote_history(a,'commerce',d,d+30,2,2) h)
+ IS DISTINCT FROM ARRAY[600]::numeric[]
+ OR (SELECT array_agg(h.amount) FROM platform.list_module_price_quote_history(b,'commerce',d,d+30,NULL,100) h)
+ IS DISTINCT FROM ARRAY[900]::numeric[]
+ OR EXISTS(SELECT 1 FROM platform.list_module_price_quote_history(b,'catalog',d,d+30,NULL,100))
+ OR EXISTS(SELECT 1 FROM platform.list_module_price_quote_history(a,'commerce',d,d+29,NULL,100))
+ THEN RAISE EXCEPTION 'FAIL exact scoped price history/pagination'; END IF;
+ BEGIN PERFORM platform.list_module_price_quote_history(a,'commerce',d,d+30,NULL,101);
+ RAISE EXCEPTION 'FAIL unbounded history'; EXCEPTION WHEN invalid_parameter_value THEN NULL; END;
+ x:=jsonb_build_object('moduleKey','commerce','requestKey','batch-a','expectedRevision',0,'amount',400,'currency','IRR');
+ y:=x||jsonb_build_object('moduleKey','catalog','requestKey','batch-b','amount',500);
+ BEGIN
+  PERFORM * FROM platform.record_module_price_quote_batch(a,d+90,d+120,jsonb_build_array(x,y));
+  RAISE EXCEPTION 'FAIL second audit rejection did not occur';
+ EXCEPTION WHEN raise_exception THEN
+  IF SQLERRM<>'Synthetic second batch audit rejection' THEN RAISE; END IF;
+ END;
+ IF EXISTS(SELECT 1 FROM platform.list_module_price_quotes(a,d+90,d+120))
+ THEN RAISE EXCEPTION 'FAIL batch partial write after audit rejection'; END IF;
+END $batch$;
+RESET SESSION AUTHORIZATION;
+DROP TRIGGER quote_fixture_reject_second_batch_audit ON ops.audit_events;
+DROP FUNCTION ops.quote_fixture_reject_second_batch_audit();
+DO $batch$ BEGIN
+ IF EXISTS((SELECT to_jsonb(q) FROM platform.tenant_module_price_quotes q EXCEPT ALL SELECT row FROM quote_batch_prior)
+ UNION ALL (SELECT row FROM quote_batch_prior EXCEPT ALL SELECT to_jsonb(q) FROM platform.tenant_module_price_quotes q))
+ OR EXISTS((SELECT to_jsonb(a) FROM ops.audit_events a EXCEPT ALL SELECT row FROM quote_batch_audit_prior)
+ UNION ALL (SELECT row FROM quote_batch_audit_prior EXCEPT ALL SELECT to_jsonb(a) FROM ops.audit_events a))
+ THEN RAISE EXCEPTION 'FAIL exact second audit rollback'; END IF;
+END $batch$;
+SET SESSION AUTHORIZATION upc_paid_menu_admin;
+DO $batch$
+DECLARE a uuid:='b0000000-0000-0000-0000-000000000001'; b uuid:='b0000000-0000-0000-0000-000000000002';
+ d date:=(clock_timestamp() AT TIME ZONE 'UTC')::date+90; x jsonb; y jsonb; r jsonb; replay jsonb;
+BEGIN
+ x:=jsonb_build_object('moduleKey','commerce','requestKey','batch-a','expectedRevision',0,'amount',400,'currency','IRR');
+ y:=x||jsonb_build_object('moduleKey','catalog','requestKey','batch-b','amount',500);
+ BEGIN PERFORM * FROM platform.record_module_price_quote_batch(a,d,d+30,jsonb_build_array(x,y||jsonb_build_object('expectedRevision',1)));
+ RAISE EXCEPTION 'FAIL stale batch accepted'; EXCEPTION WHEN serialization_failure THEN NULL; END;
+ BEGIN PERFORM * FROM platform.record_module_price_quote_batch(a,d,d+30,jsonb_build_array(x,y||jsonb_build_object('amount',-1)));
+ RAISE EXCEPTION 'FAIL invalid batch accepted'; EXCEPTION WHEN invalid_parameter_value THEN NULL; END;
+ BEGIN PERFORM * FROM platform.record_module_price_quote_batch(a,d,d+30,jsonb_build_array(x,x));
+ RAISE EXCEPTION 'FAIL duplicate batch accepted'; EXCEPTION WHEN invalid_parameter_value THEN NULL; END;
+ BEGIN PERFORM * FROM platform.record_module_price_quote_batch(a,d,d+30,jsonb_build_array(x,y||jsonb_build_object('moduleKey','commerce')));
+ RAISE EXCEPTION 'FAIL duplicate stream accepted'; EXCEPTION WHEN invalid_parameter_value THEN NULL; END;
+ IF EXISTS(SELECT 1 FROM platform.list_module_price_quotes(a,d,d+30))
+ THEN RAISE EXCEPTION 'FAIL partial invalid batch'; END IF;
+ SELECT jsonb_agg(to_jsonb(z) ORDER BY z.request_key) INTO r FROM platform.record_module_price_quote_batch(a,d,d+30,jsonb_build_array(x,y)) z;
+ SELECT jsonb_agg(to_jsonb(z) ORDER BY z.request_key) INTO replay FROM platform.record_module_price_quote_batch(a,d,d+30,jsonb_build_array(y,x)) z;
+ IF jsonb_array_length(r) IS DISTINCT FROM 2 OR replay IS DISTINCT FROM r
+ THEN RAISE EXCEPTION 'FAIL exact reordered batch replay'; END IF;
+ BEGIN PERFORM * FROM platform.record_module_price_quote_batch(a,d,d+30,jsonb_build_array(x,y||jsonb_build_object('requestKey','batch-new','expectedRevision',1)));
+ RAISE EXCEPTION 'FAIL partial replay accepted'; EXCEPTION WHEN unique_violation THEN NULL; END;
+ BEGIN PERFORM * FROM platform.record_module_price_quote_batch(a,d,d+30,jsonb_build_array(x,y||jsonb_build_object('amount',501)));
+ RAISE EXCEPTION 'FAIL conflicting batch replay'; EXCEPTION WHEN unique_violation THEN NULL; END;
+ IF (SELECT array_agg(amount ORDER BY module_key) FROM platform.list_module_price_quotes(a,d,d+30))
+ IS DISTINCT FROM ARRAY[500,400]::numeric[] OR EXISTS(SELECT 1 FROM platform.list_module_price_quotes(b,d,d+30))
+ THEN RAISE EXCEPTION 'FAIL batch tenant/price readback'; END IF;
+END $batch$;
+RESET SESSION AUTHORIZATION;
+SET SESSION AUTHORIZATION upc_paid_menu_a;
+DO $batch$ BEGIN
+ BEGIN PERFORM * FROM platform.record_module_price_quote_batch(iam.current_tenant_id(),current_date,current_date+30,'[]');
+ RAISE EXCEPTION 'FAIL tenant batch accepted'; EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+ BEGIN PERFORM * FROM platform.list_module_price_quote_history(iam.current_tenant_id(),'commerce',current_date,current_date+30,NULL,10);
+ RAISE EXCEPTION 'FAIL tenant history accepted'; EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+END $batch$;
+RESET SESSION AUTHORIZATION;
+SET SESSION AUTHORIZATION upc_paid_menu_staff;
+DO $batch$ BEGIN
+ BEGIN PERFORM * FROM platform.record_module_price_quote_batch('b0000000-0000-0000-0000-000000000001',current_date,current_date+30,'[]');
+ RAISE EXCEPTION 'FAIL staff batch accepted'; EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+ BEGIN PERFORM * FROM platform.list_module_price_quote_history('b0000000-0000-0000-0000-000000000001','commerce',current_date,current_date+30,NULL,10);
+ RAISE EXCEPTION 'FAIL staff history accepted'; EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+END $batch$;
+RESET SESSION AUTHORIZATION;
+DO $batch$ BEGIN
+ IF (SELECT count(*) FROM platform.tenant_module_price_quotes)<>8
+ OR (SELECT count(*) FROM ops.audit_events WHERE entity_type='platform.tenant_module_price_quotes')<>8
+ OR EXISTS(SELECT 1 FROM platform.tenant_module_price_quotes q WHERE (SELECT count(*) FROM ops.audit_events a WHERE a.tenant_id=q.tenant_id AND a.entity_id=q.quote_id AND a.actor_user_id=q.quoted_by AND a.event_type='module-price-version-appended' AND a.entity_type='platform.tenant_module_price_quotes')<>1)
+ OR EXISTS(SELECT row FROM quote_batch_prior EXCEPT ALL SELECT to_jsonb(q) FROM platform.tenant_module_price_quotes q)
+ OR EXISTS(SELECT row FROM quote_batch_audit_prior EXCEPT ALL SELECT to_jsonb(a) FROM ops.audit_events a)
+ THEN RAISE EXCEPTION 'FAIL batch history/audit count'; END IF;
+ IF EXISTS(
+ WITH after_rows AS (
+ SELECT 'subscriptions' AS rel,to_jsonb(t) AS row FROM platform.subscriptions t UNION ALL
+ SELECT 'invoices',to_jsonb(t) FROM platform.subscription_invoices t UNION ALL
+ SELECT 'payments',to_jsonb(t) FROM platform.billing_payments t UNION ALL
+ SELECT 'modules',to_jsonb(t) FROM platform.subscription_modules t UNION ALL
+ SELECT 'grants',to_jsonb(t) FROM platform.tenant_module_grants t)
+ (SELECT * FROM after_rows EXCEPT ALL SELECT * FROM quote_prior) UNION ALL
+ (SELECT * FROM quote_prior EXCEPT ALL SELECT * FROM after_rows))
+ OR EXISTS(SELECT 1 FROM finance.journal_entries) OR EXISTS(SELECT 1 FROM sales.payments)
+ THEN RAISE EXCEPTION 'FAIL batch financial invariance'; END IF;
+END $batch$;
+\echo PASS batch atomicity, exact second audit rollback and same-key retry, bounded history, replay/conflict, isolation, prior rows and financial invariance
+
 ROLLBACK;
 \echo PASS synthetic module price quotes: exact tenant/module/term prices, expected revision, actor-bound retry, exact shared audit and audit-failure rollback, authority and isolation, immutable billing and entitlements
