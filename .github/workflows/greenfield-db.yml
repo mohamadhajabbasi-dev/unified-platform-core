@@ -2211,3 +2211,5 @@ jobs:
           bash db/tests/upgrade/0129_quote_concurrency_diagnostic.sh
           bash -n db/tests/upgrade/0129_quote_batch_concurrency.sh
           bash db/tests/upgrade/0129_quote_batch_concurrency.sh
+          bash -n db/tests/upgrade/0130_module_post_lock_authorization.sh
+          bash db/tests/upgrade/0130_module_post_lock_authorization.sh
