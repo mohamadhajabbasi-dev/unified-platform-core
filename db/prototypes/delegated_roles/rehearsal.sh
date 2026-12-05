@@ -19,6 +19,10 @@ SQL
 }
 snapshot >"$tmp/prior"
 psql_ci < db/prototypes/delegated_roles/access_surface.sql
+psql_ci < db/prototypes/module_price_batch_identity/rehearsal.sql
+snapshot >"$tmp/after-price-convergence"
+cmp "$tmp/prior" "$tmp/after-price-convergence"
+echo 'PASS convergence rehearsal leaves all prior domain/pricing/IAM rows unchanged'
 psql_ci < db/prototypes/delegated_roles/storage.sql
 snapshot >"$tmp/after-ddl"
 cmp "$tmp/prior" "$tmp/after-ddl"
