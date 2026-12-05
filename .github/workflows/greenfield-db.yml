@@ -2223,3 +2223,12 @@ jobs:
         run: |
           bash -n db/prototypes/tenant_tariff/global-concurrency.sh
           bash db/prototypes/tenant_tariff/global-concurrency.sh
+
+      - name: Verify typed commercial product tariff subject with shared storage rollback
+        env:
+          PG_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          set -euo pipefail
+          docker exec "$PG_CONTAINER" psql -X -U postgres -d upc_greenfield_test -v ON_ERROR_STOP=1 -f /tmp/tenant_tariff/product-scope-fixture.sql
+          test "$(docker exec "$PG_CONTAINER" psql -X -qAt -U postgres -d upc_greenfield_test -v ON_ERROR_STOP=1 -c "SELECT to_regclass('platform.commercial_products') IS NULL AND count(*)=16 AND count(*) FILTER(WHERE commercial_product_id IS NOT NULL)=0 FROM platform.tenant_tariff_versions")" = t
+          echo "PASS product subject DDL and data rolled back"
