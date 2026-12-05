@@ -1,0 +1,67 @@
+-- 0129: synthetic explicit-term tenant module price quotes, not billed amounts.
+BEGIN;
+DO $$ BEGIN IF current_database()<>'upc_greenfield_test' THEN RAISE EXCEPTION 'Test database required'; END IF; END $$;
+CREATE TABLE platform.tenant_module_price_quotes (
+ tenant_id uuid NOT NULL REFERENCES core.tenants(tenant_id),
+ quote_id bigint GENERATED ALWAYS AS IDENTITY,
+ module_id uuid NOT NULL REFERENCES platform.modules(module_id),
+ request_key text NOT NULL CHECK(btrim(request_key)=request_key AND length(request_key) BETWEEN 1 AND 200),
+ service_dates daterange NOT NULL CHECK(NOT isempty(service_dates) AND NOT lower_inf(service_dates) AND NOT upper_inf(service_dates)
+ AND isfinite(lower(service_dates)) AND isfinite(upper(service_dates))),
+ amount numeric(20,4) NOT NULL CHECK(amount>0 AND amount<>'NaN'::numeric),
+ currency text NOT NULL CHECK(currency ~ '^[A-Z]{3}$'),
+ quoted_by uuid NOT NULL REFERENCES core.users(user_id),
+ quoted_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+ PRIMARY KEY(tenant_id,quote_id), UNIQUE(tenant_id,request_key)
+);
+CREATE INDEX tenant_module_price_quote_latest_idx ON platform.tenant_module_price_quotes(tenant_id,module_id,service_dates,quote_id DESC);
+COMMENT ON TABLE platform.tenant_module_price_quotes IS 'Append-only synthetic proposed price per existing tenant/module/exact service term; no automatic billing, entitlement, renewal, proration or retroactive fee change.';
+ALTER TABLE platform.tenant_module_price_quotes ENABLE ROW LEVEL SECURITY;
+ALTER TABLE platform.tenant_module_price_quotes FORCE ROW LEVEL SECURITY;
+REVOKE ALL ON platform.tenant_module_price_quotes FROM PUBLIC;
+CREATE POLICY quote_executor_read ON platform.tenant_module_price_quotes FOR SELECT TO upc_billing_executor USING(true);
+CREATE POLICY quote_executor_insert ON platform.tenant_module_price_quotes FOR INSERT TO upc_billing_executor WITH CHECK(true);
+GRANT SELECT,INSERT ON platform.tenant_module_price_quotes TO upc_billing_executor;
+GRANT USAGE ON SEQUENCE platform.tenant_module_price_quotes_quote_id_seq TO upc_billing_executor;
+CREATE FUNCTION platform.record_module_price_quote(p_tenant uuid,p_key text,p_module text,p_start date,p_end date,p_amount numeric,p_currency text)
+RETURNS bigint LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
+DECLARE actor uuid:=platform.require_billing_admin(); mid uuid; prior platform.tenant_module_price_quotes%ROWTYPE; qid bigint;
+BEGIN
+ IF p_tenant IS NULL OR p_key IS NULL OR btrim(p_key)<>p_key OR length(p_key) NOT BETWEEN 1 AND 200
+ OR p_module IS NULL OR p_start IS NULL OR p_end IS NULL OR NOT isfinite(p_start) OR NOT isfinite(p_end) OR p_end<=p_start
+ OR p_amount IS NULL OR p_amount<=0 OR p_amount='NaN'::numeric OR p_amount>=1e16::numeric OR p_amount<>round(p_amount,4)
+ OR p_currency IS NULL OR p_currency !~ '^[A-Z]{3}$'
+ THEN RAISE EXCEPTION 'Invalid module price quote' USING ERRCODE='22023'; END IF;
+ SELECT module_id INTO mid FROM platform.modules WHERE module_key=p_module;
+ IF NOT FOUND THEN RAISE EXCEPTION 'Module unavailable' USING ERRCODE='23503'; END IF;
+ -- Serialize exact request and all revisions of the same tenant/module/term.
+ PERFORM pg_advisory_xact_lock(hashtextextended(jsonb_build_array('platform-module-quote-request',p_tenant,p_key)::text,0));
+ PERFORM pg_advisory_xact_lock(hashtextextended(jsonb_build_array('platform-module-quote-term',p_tenant,mid,p_start,p_end)::text,0));
+ actor:=platform.require_billing_admin();
+ SELECT * INTO prior FROM platform.tenant_module_price_quotes WHERE tenant_id=p_tenant AND request_key=p_key;
+ IF FOUND THEN
+  IF prior.module_id<>mid OR prior.service_dates<>daterange(p_start,p_end,'[)') OR prior.amount<>p_amount OR prior.currency<>p_currency
+  THEN RAISE EXCEPTION 'Module quote idempotency conflict' USING ERRCODE='23505'; END IF;
+  RETURN prior.quote_id;
+ END IF;
+ INSERT INTO platform.tenant_module_price_quotes(tenant_id,module_id,request_key,service_dates,amount,currency,quoted_by)
+ VALUES(p_tenant,mid,p_key,daterange(p_start,p_end,'[)'),p_amount,p_currency,actor) RETURNING quote_id INTO qid;
+ RETURN qid;
+END $$;
+CREATE FUNCTION platform.list_module_price_quotes(p_tenant uuid,p_start date,p_end date)
+RETURNS TABLE(module_key text,quote_id bigint,amount numeric,currency text,quoted_at timestamptz)
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
+BEGIN
+ PERFORM platform.require_billing_admin();
+ IF p_tenant IS NULL OR p_start IS NULL OR p_end IS NULL OR NOT isfinite(p_start) OR NOT isfinite(p_end) OR p_end<=p_start
+ THEN RAISE EXCEPTION 'Invalid quote scope' USING ERRCODE='22023'; END IF;
+ RETURN QUERY SELECT DISTINCT ON (m.module_key) m.module_key,q.quote_id,q.amount,q.currency,q.quoted_at
+ FROM platform.tenant_module_price_quotes q JOIN platform.modules m USING(module_id)
+ WHERE q.tenant_id=p_tenant AND q.service_dates=daterange(p_start,p_end,'[)')
+ ORDER BY m.module_key,q.quote_id DESC;
+END $$;
+ALTER FUNCTION platform.record_module_price_quote(uuid,text,text,date,date,numeric,text) OWNER TO upc_billing_executor;
+ALTER FUNCTION platform.list_module_price_quotes(uuid,date,date) OWNER TO upc_billing_executor;
+REVOKE ALL ON FUNCTION platform.record_module_price_quote(uuid,text,text,date,date,numeric,text),platform.list_module_price_quotes(uuid,date,date) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION platform.record_module_price_quote(uuid,text,text,date,date,numeric,text),platform.list_module_price_quotes(uuid,date,date) TO upc_platform_approver;
+COMMIT;

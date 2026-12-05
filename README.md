@@ -1,7 +1,7 @@
 # Unified Platform Core — پلتفرم واحد چندمستاجری
 
 <!-- UPC_LATEST_CHECKPOINT -->
-> Latest verified: VERIFY-115-MAIN — 0128 VERIFIED SCOPED PROTOTYPE; 128 pairs / 134 tables, exact main 85/85 SUCCESS (47516208289). Next REVIEW-116 module pricing preflight, 0129 free. No production. See handoff.
+> Latest verified: VERIFY-115-MAIN — 0128, 128 pairs / 134 tables, main 85/85 SUCCESS. Candidate REVIEW-116 / 0129 synthetic per-tenant/module explicit-term price quotes; UNVERIFIED. No production. See handoff.
 <!-- /UPC_LATEST_CHECKPOINT -->
 
 

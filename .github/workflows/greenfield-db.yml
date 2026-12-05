@@ -2181,3 +2181,29 @@ jobs:
         run: |
           bash -n db/tests/upgrade/0128_current_paid_module_status.sh
           bash db/tests/upgrade/0128_current_paid_module_status.sh
+
+
+  tenant-module-price-quotes-upgrade:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: upc_greenfield_test
+          POSTGRES_HOST_AUTH_METHOD: trust
+        options: >-
+          --health-cmd "pg_isready -U postgres -d upc_greenfield_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Validate migration IDs and matching SQL tests
+        run: python3 db/check_migrations.py
+      - name: Verify committed prior billing and synthetic tenant module price quotes
+        env:
+          PG_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          bash -n db/tests/upgrade/0129_tenant_module_price_quotes.sh
+          bash db/tests/upgrade/0129_tenant_module_price_quotes.sh
