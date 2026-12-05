@@ -154,3 +154,76 @@ race exact_group_replay upc_tariff_fixture_admin "$(batch "$g6" "$(line "$m1" 5 
 race changed_group_payload upc_tariff_fixture_admin "$(batch "$g7" "$(line "$m1" 6 "$r15" 158)" "$(line "$m2" 4 "$r16" 208)")" "$(batch "$g7" "$(line "$m2" 4 "$r16" 209)" "$(line "$m1" 6 "$r15" 158)")" '23505: Tariff request conflict' "$r15,$m1,7,158,$g7" "$r16,$m2,5,208,$g7"
 [[ "$(psql_ci -c "SELECT count(*) FROM platform.tenant_tariff_versions")" == 13 ]]
 echo 'PASS batch contention/revocation/receipt suite; disposable service only'
+
+# Readback from a distinct connection, after commit, in an explicit read-only
+# transaction. Compare the exact receipt, not just row counts.
+receipt() {
+ psql_ci <<SQL
+SET SESSION AUTHORIZATION $1;
+BEGIN READ ONLY;
+SELECT * FROM platform.read_tenant_tariff_batch_receipt('$2','$3');
+COMMIT;
+SQL
+}
+snapshot >"$tmp/receipt-before.json"
+expected=$(grep -E '^([0-9a-f-]{36}\|){2}[0-9a-f-]{36}$' "$tmp/exact_group_replay-first" | sort)
+actual=$(receipt upc_tariff_fixture_admin "$a" "$g6" | sort)
+[[ -n "$expected" && "$actual" == "$expected" ]]
+# Later revisions in g7 have already committed; g6 receipt must not change.
+[[ -z "$(receipt upc_tariff_fixture_admin c8000000-0000-4000-8000-000000000002 "$g6")" ]]
+[[ -z "$(receipt upc_tariff_fixture_admin "$a" "$g5")" ]]
+# Elevate synthetic staff to a second approver for this fixture only. An
+# otherwise valid second actor cannot recover the original actor's receipt.
+psql_ci -c "UPDATE iam.platform_staff_assignments SET is_superadmin=true WHERE login_role='upc_tariff_fixture_staff'"
+[[ -z "$(receipt upc_tariff_fixture_staff "$a" "$g6")" ]]
+psql_ci -c "UPDATE iam.platform_staff_assignments SET is_superadmin=false WHERE login_role='upc_tariff_fixture_staff'"
+deny_receipt() {
+ local name="$1" role="$2" mode="$3" tenant="$4" group="$5" code="$6"
+ if psql_ci >"$tmp/$name" 2>&1 <<SQL
+\set VERBOSITY verbose
+SET SESSION AUTHORIZATION $role;
+BEGIN $mode;
+SELECT * FROM platform.read_tenant_tariff_batch_receipt($tenant,$group);
+COMMIT;
+SQL
+ then cat "$tmp/$name"; echo "FAIL receipt denial $name"; return 1; fi
+ grep -Fq "$code" "$tmp/$name" || { cat "$tmp/$name"; return 1; }
+}
+deny_receipt rw upc_tariff_fixture_admin 'READ WRITE' "'$a'" "'$g6'" '25006:'
+deny_receipt staff upc_tariff_fixture_staff 'READ ONLY' "'$a'" "'$g6'" '42501:'
+deny_receipt tenant upc_tariff_fixture_tenant 'READ ONLY' "'$a'" "'$g6'" '42501:'
+deny_receipt nil upc_tariff_fixture_admin 'READ ONLY' "'$a'" "'00000000-0000-0000-0000-000000000000'" '22023:'
+deny_receipt null_scope upc_tariff_fixture_admin 'READ ONLY' NULL "'$g6'" '22023:'
+psql_ci -c "UPDATE iam.platform_staff_assignments SET revoked_at=clock_timestamp() WHERE login_role='upc_tariff_fixture_admin'"
+deny_receipt revoked upc_tariff_fixture_admin 'READ ONLY' "'$a'" "'$g6'" '42501:'
+psql_ci -c "UPDATE iam.platform_staff_assignments SET revoked_at=NULL WHERE login_role='upc_tariff_fixture_admin'"
+# A real uncommitted group is invisible to another session and remains absent
+# after rollback. Use a distinct group and exact next revisions.
+g8=c8700000-0000-4000-8000-000000000008
+r17=c8500000-0000-4000-8000-000000000017
+r18=c8500000-0000-4000-8000-000000000018
+psql_ci >"$tmp/uncommitted" 2>&1 <<SQL &
+SET application_name='batch_receipt_uncommitted';
+SET SESSION AUTHORIZATION upc_tariff_fixture_admin;
+BEGIN;
+SET LOCAL statement_timeout='40s';
+$(batch "$g8" "$(line "$m1" 7 "$r17" 159)" "$(line "$m2" 5 "$r18" 210)")
+SELECT pg_sleep(8);
+ROLLBACK;
+SQL
+writer=$!
+# Wait for the writer to finish its append and reach the sleep, not merely
+# its first lock, to establish that the group really is uncommitted.
+seen=false
+for i in {1..100}; do
+ if [[ "$(psql_ci -c "SELECT count(*) FROM pg_stat_activity WHERE application_name='batch_receipt_uncommitted' AND wait_event='PgSleep' AND state='active'")" == 1 ]]; then seen=true; break; fi
+ sleep 0.1
+done
+[[ "$seen" == true ]]
+[[ -z "$(receipt upc_tariff_fixture_admin "$a" "$g8")" ]]
+wait "$writer" || { cat "$tmp/uncommitted"; exit 1; }
+[[ "$(grep -Ec '^([0-9a-f-]{36}\|){2}[0-9a-f-]{36}$' "$tmp/uncommitted")" == 2 ]]
+[[ -z "$(receipt upc_tariff_fixture_admin "$a" "$g8")" ]]
+snapshot >"$tmp/receipt-after.json"
+cmp "$tmp/receipt-before.json" "$tmp/receipt-after.json"
+echo 'PASS committed receipt recovery in independent read-only session; exact historical IDs, actor/tenant isolation, revoked/invalid/RW denial, uncommitted and rolled-back invisibility, no tariff/audit/financial/grant change'

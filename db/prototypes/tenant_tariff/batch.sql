@@ -78,3 +78,30 @@ END $batch$;
 ALTER FUNCTION platform.append_tenant_tariff_batch(uuid,uuid,jsonb) OWNER TO upc_tariff_executor;
 REVOKE ALL ON FUNCTION platform.append_tenant_tariff_batch(uuid,uuid,jsonb) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION platform.append_tenant_tariff_batch(uuid,uuid,jsonb) TO upc_tariff_approver;
+
+-- Post-commit receipt recovery. Call in a fresh READ ONLY transaction on a
+-- separate request/connection, not as evidence of commit in the writer.
+-- Only the original authorized actor can recover this retry receipt.
+-- History/admin-wide inspection is a separate, not yet approved contract.
+CREATE FUNCTION platform.read_tenant_tariff_batch_receipt(p_tenant uuid,p_batch uuid)
+RETURNS TABLE(request_id uuid,version_id uuid,receipt_batch_id uuid)
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $receipt$
+DECLARE actor uuid:=platform.require_tariff_approver();
+BEGIN
+ IF current_setting('transaction_read_only')<>'on' THEN
+  RAISE EXCEPTION 'Receipt recovery requires READ ONLY transaction' USING ERRCODE='25006'; END IF;
+ IF p_tenant IS NULL OR p_batch IS NULL
+ OR p_tenant='00000000-0000-0000-0000-000000000000'::uuid
+ OR p_batch='00000000-0000-0000-0000-000000000000'::uuid
+ THEN RAISE EXCEPTION 'Invalid receipt scope' USING ERRCODE='22023'; END IF;
+ -- Return an entire group or none; never a partial actor-filtered group.
+ RETURN QUERY SELECT v.request_id,v.version_id,v.batch_id
+ FROM platform.tenant_tariff_versions v
+ WHERE v.tenant_id=p_tenant AND v.batch_id=p_batch
+ AND NOT EXISTS(SELECT 1 FROM platform.tenant_tariff_versions x
+  WHERE x.tenant_id=p_tenant AND x.batch_id=p_batch AND x.recorded_by<>actor)
+ ORDER BY v.request_id;
+END $receipt$;
+ALTER FUNCTION platform.read_tenant_tariff_batch_receipt(uuid,uuid) OWNER TO upc_tariff_executor;
+REVOKE ALL ON FUNCTION platform.read_tenant_tariff_batch_receipt(uuid,uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION platform.read_tenant_tariff_batch_receipt(uuid,uuid) TO upc_tariff_approver;
