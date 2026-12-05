@@ -1988,6 +1988,8 @@ jobs:
           --health-retries 12
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
       - name: Validate migration IDs and matching SQL tests
         run: python3 db/check_migrations.py
       - name: Diagnose CRM identity authorization after actual waits
@@ -1995,7 +1997,8 @@ jobs:
           PG_CONTAINER: ${{ job.services.postgres.id }}
         run: |
           bash -n db/tests/concurrency/crm_identity_authorization_review.sh
-          bash db/tests/concurrency/crm_identity_authorization_review.sh
+          bash -n db/ci/run_historical_crm_identity_rehearsal.sh
+          bash db/ci/run_historical_crm_identity_rehearsal.sh
 
 
   tenant-bank-statement-restore-rehearsal:
@@ -2152,3 +2155,29 @@ jobs:
         run: |
           bash -n db/tests/recovery/tenant_bank_integrated_encrypted_restore.sh
           bash db/tests/recovery/tenant_bank_integrated_encrypted_restore.sh
+
+
+  current-paid-module-status-upgrade:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: upc_greenfield_test
+          POSTGRES_HOST_AUTH_METHOD: trust
+        options: >-
+          --health-cmd "pg_isready -U postgres -d upc_greenfield_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Validate migration IDs and matching SQL tests
+        run: python3 db/check_migrations.py
+      - name: Verify committed prior billing and current paid module projection
+        env:
+          PG_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          bash -n db/tests/upgrade/0128_current_paid_module_status.sh
+          bash db/tests/upgrade/0128_current_paid_module_status.sh

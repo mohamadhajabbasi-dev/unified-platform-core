@@ -1,7 +1,7 @@
 # Unified Platform Core — پلتفرم واحد چندمستاجری
 
 <!-- UPC_LATEST_CHECKPOINT -->
-> Latest checkpoint: VERIFY-101-MAIN — 0127 VERIFIED PROTOTYPE; 127 pairs, 134 tables, exact main 78/78 success. Next REVIEW-109 treasury/AR/AP gap preflight; no 0128 allocated. No production.
+> Latest verified: VERIFY-114-MAIN — 0127, 127 pairs / 134 tables, exact main 84/84 SUCCESS. Candidate REVIEW-115 / 0128 read-only current paid module status; UNVERIFIED. No production. See handoff.
 <!-- /UPC_LATEST_CHECKPOINT -->
 
 
