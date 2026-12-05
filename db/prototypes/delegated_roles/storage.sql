@@ -3,7 +3,7 @@ BEGIN;
 DO $guard$ BEGIN
  IF current_database()<>'upc_greenfield_test' THEN RAISE EXCEPTION 'Test database required'; END IF;
 END $guard$;
-INSERT INTO iam.permissions VALUES('tenant.members.roles.assign','Synthetic bounded assignment of existing business read roles');
+INSERT INTO iam.permissions VALUES('tenant.members.roles.assign','Synthetic bounded assignment of existing business roles');
 CREATE ROLE upc_member_role_executor NOLOGIN NOSUPERUSER NOBYPASSRLS;
 GRANT USAGE ON SCHEMA iam,platform,ops TO upc_member_role_executor;
 GRANT EXECUTE ON FUNCTION iam.current_tenant_id(),iam.current_user_id(),iam.has_permission(text),platform.module_enabled(text),platform.has_paid_entitlement(text) TO upc_member_role_executor;
@@ -24,7 +24,7 @@ CREATE FUNCTION iam.set_synthetic_member_business_role(p_user uuid,p_role uuid,p
 RETURNS boolean
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $fn$
 DECLARE t uuid:=iam.current_tenant_id(); actor uuid:=iam.current_user_id(); perm text; module text; changed integer;
- allowed constant text[]:=ARRAY['catalog.read','crm.read','web.analytics.read','app.analytics.read'];
+ scope_map constant jsonb:='{"catalog.read":"catalog","catalog.write":"catalog","crm.read":"crm","web.analytics.read":"commerce","app.analytics.read":"app.analytics","inventory.read":"inventory","inventory.warehouse.write":"inventory","sales.read":"sales","content.read":"content","content.write":"content"}'::jsonb;
 BEGIN
  IF t IS NULL OR actor IS NULL OR NOT iam.has_permission('tenant.members.read')
  OR NOT iam.has_permission('tenant.members.roles.read') OR NOT iam.has_permission('tenant.members.roles.assign')
@@ -44,17 +44,16 @@ BEGIN
  OR NOT EXISTS(SELECT 1 FROM iam.roles r WHERE r.tenant_id=t AND r.role_id=p_role)
  THEN RAISE EXCEPTION 'Member or role not available in tenant' USING ERRCODE='42501'; END IF;
  -- No empty, administrative, billing or unclassified role; no modifying a target
- -- whose existing role-derived permissions are outside this narrow read allowlist.
+ -- whose existing role-derived permissions are outside this narrow business allowlist.
  IF NOT EXISTS(SELECT 1 FROM iam.role_grants g WHERE g.tenant_id=t AND g.role_id=p_role)
  OR EXISTS(SELECT 1 FROM iam.role_grants g WHERE g.tenant_id=t AND g.role_id=p_role
- AND NOT(g.permission_key=ANY(allowed)))
+ AND NOT(scope_map ? g.permission_key))
  OR EXISTS(SELECT 1 FROM iam.membership_roles mr JOIN iam.role_grants g USING(tenant_id,role_id)
- WHERE mr.tenant_id=t AND mr.user_id=p_user AND NOT(g.permission_key=ANY(allowed)))
+ WHERE mr.tenant_id=t AND mr.user_id=p_user AND NOT(scope_map ? g.permission_key))
  THEN RAISE EXCEPTION 'Role or target outside synthetic delegation scope' USING ERRCODE='42501'; END IF;
  FOR perm IN SELECT g.permission_key FROM iam.role_grants g WHERE g.tenant_id=t AND g.role_id=p_role LOOP
   IF NOT iam.has_permission(perm) THEN RAISE EXCEPTION 'Actor lacks delegated permission' USING ERRCODE='42501'; END IF;
-  module:=CASE perm WHEN 'catalog.read' THEN 'catalog' WHEN 'crm.read' THEN 'crm'
-   WHEN 'web.analytics.read' THEN 'commerce' WHEN 'app.analytics.read' THEN 'app.analytics' END;
+  module:=scope_map->>perm;
   -- New grants require paid and approved module. Removals can proceed after disable.
   IF p_assign AND (NOT platform.has_paid_entitlement(module) OR NOT platform.module_enabled(module)) THEN
    RAISE EXCEPTION 'Module not currently purchased and approved' USING ERRCODE='42501'; END IF;

@@ -72,3 +72,7 @@ psql_ci < db/prototypes/delegated_roles/fixture.sql
 snapshot >"$tmp/after-retry"
 cmp "$tmp/before" "$tmp/after-retry"
 echo 'PASS authorized retry and exact prior fixture invariance'
+psql_ci < db/prototypes/delegated_roles/business_fixture.sql
+snapshot >"$tmp/after-business"
+cmp "$tmp/before" "$tmp/after-business"
+echo 'PASS business fixture rollback preserves prior domain and pricing rows'
