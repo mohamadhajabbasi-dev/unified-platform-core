@@ -18,6 +18,7 @@ SELECT 'audit_events',COALESCE(jsonb_agg(to_jsonb(a)-'related_entity_id' ORDER B
 SQL
 }
 snapshot >"$tmp/prior"
+psql_ci < db/prototypes/delegated_roles/access_surface.sql
 psql_ci < db/prototypes/delegated_roles/storage.sql
 snapshot >"$tmp/after-ddl"
 cmp "$tmp/prior" "$tmp/after-ddl"
