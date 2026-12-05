@@ -4,7 +4,7 @@ set -euo pipefail
 : "${PG_CONTAINER:?CI service required}"
 psql_ci() { docker exec -i "$PG_CONTAINER" psql -X -qAt -U postgres -d upc_greenfield_test -v ON_ERROR_STOP=1 "$@"; }
 [[ "$(psql_ci -c "SELECT current_database()='upc_greenfield_test' AND count(*)=4 FROM platform.tenant_tariff_versions")" == t ]]
-[[ "$(psql_ci -c "SELECT to_regprocedure('platform.append_tenant_tariff_batch(uuid,jsonb)') IS NULL")" == t ]]
+[[ "$(psql_ci -c "SELECT to_regprocedure('platform.append_tenant_tariff_batch(uuid,uuid,jsonb)') IS NULL")" == t ]]
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 a=c8000000-0000-4000-8000-000000000001
@@ -45,7 +45,8 @@ added=[v for k,v in new.items() if k not in old]
 assert len(added)==len(expected), "unexpected tariff count or partial loser write"
 assert set(v["request_id"] for v in added)==set(expected), "wrong successful request set"
 for v in added:
-    module,revision,amount=expected[v["request_id"]]
+    module,revision,amount,*group=expected[v["request_id"]]
+    assert v["batch_id"]==(group[0] if group else None), "wrong group membership"
     assert v["tenant_id"]==tenant and v["module_id"]==module and v["revision"]==int(revision) and Decimal(v["amount"])==Decimal(amount), "wrong committed stream or amount"
 canonical=lambda v:json.dumps(v,sort_keys=True,default=str)
 prior=Counter(map(canonical,before["audits"]))
@@ -60,7 +61,7 @@ PY
 line() {
  printf "jsonb_build_object('moduleId','%s','period','monthly','customDays',0,'expectedRevision',%s,'requestId','%s','priceState','known','amount',%s,'currency','IRR','unit','toman','fixedDiscount',NULL,'percentDiscount',NULL,'startsOn','%s','endsBefore','%s','reason','Batch race fixture')" "$1" "$2" "$3" "$4" "$d" "$e"
 }
-batch() { printf "SELECT * FROM platform.append_tenant_tariff_batch('%s',jsonb_build_array(%s,%s));" "$a" "$1" "$2"; }
+batch() { printf "SELECT * FROM platform.append_tenant_tariff_batch('%s','%s',jsonb_build_array(%s,%s));" "$a" "$1" "$2" "$3"; }
 single() {
  printf "SELECT platform.append_tenant_tariff('%s','%s','monthly',0,%s,'%s','known',%s,'IRR','toman',NULL,NULL,'%s','%s','Batch race fixture');" "$a" "$1" "$2" "$3" "$4" "$d" "$e"
 }
@@ -103,8 +104,16 @@ SQL
  second=$!
  wait_blocked_by "batch_${phase}_second" "batch_${phase}_first"
  wait "$first" || { cat "$tmp/$phase-first"; return 1; }
- if wait "$second"; then cat "$tmp/$phase-second"; echo 'FAIL expected loser rejection'; return 1; fi
- grep -Fq "$expected" "$tmp/$phase-second" || { cat "$tmp/$phase-second"; return 1; }
+ if [[ "$expected" == replay ]]; then
+  wait "$second" || { cat "$tmp/$phase-second"; return 1; }
+  local left right
+  left=$(grep -E '^([0-9a-f-]{36}\|){2}[0-9a-f-]{36}$' "$tmp/$phase-first" | sort)
+  right=$(grep -E '^([0-9a-f-]{36}\|){2}[0-9a-f-]{36}$' "$tmp/$phase-second" | sort)
+  [[ -n "$left" && "$left" == "$right" && "$(printf '%s\n' "$left" | wc -l)" == 2 ]]
+ else
+  if wait "$second"; then cat "$tmp/$phase-second"; echo 'FAIL expected loser rejection'; return 1; fi
+  grep -Fq "$expected" "$tmp/$phase-second" || { cat "$tmp/$phase-second"; return 1; }
+ fi
  assert_delta "$@"
  echo "PASS batch race $phase observed blocker, exact winner revisions/audits, no loser rows, historical invariance"
 }
@@ -120,14 +129,28 @@ r9=c8500000-0000-4000-8000-000000000009
 r10=c8500000-0000-4000-8000-000000000010
 r11=c8500000-0000-4000-8000-000000000011
 r12=c8500000-0000-4000-8000-000000000012
+g1=c8700000-0000-4000-8000-000000000001
+g2=c8700000-0000-4000-8000-000000000002
+g3=c8700000-0000-4000-8000-000000000003
+g4=c8700000-0000-4000-8000-000000000004
+g5=c8700000-0000-4000-8000-000000000005
+g6=c8700000-0000-4000-8000-000000000006
+g7=c8700000-0000-4000-8000-000000000007
 # Batch loser targets m1 first, then stale m2. Both must roll back.
-race single_wins upc_tariff_fixture_admin "$(single "$m2" 0 "$r1" 200)" "$(batch "$(line "$m1" 3 "$r2" 151)" "$(line "$m2" 0 "$r3" 201)")" '40001: Stale tariff revision' "$r1,$m2,1,200"
+race single_wins upc_tariff_fixture_admin "$(single "$m2" 0 "$r1" 200)" "$(batch "$g1" "$(line "$m1" 3 "$r2" 151)" "$(line "$m2" 0 "$r3" 201)")" '40001: Stale tariff revision' "$r1,$m2,1,200"
 # Batch winner holds both streams while single waits.
-race batch_wins upc_tariff_fixture_admin "$(batch "$(line "$m1" 3 "$r4" 152)" "$(line "$m2" 1 "$r5" 202)")" "$(single "$m1" 3 "$r6" 153)" '40001: Stale tariff revision' "$r4,$m1,4,152" "$r5,$m2,2,202"
+race batch_wins upc_tariff_fixture_admin "$(batch "$g2" "$(line "$m1" 3 "$r4" 152)" "$(line "$m2" 1 "$r5" 202)")" "$(single "$m1" 3 "$r6" 153)" '40001: Stale tariff revision' "$r4,$m1,4,152,$g2" "$r5,$m2,2,202,$g2"
 # Two actual overlapping batches, input order reversed, no deadlock/partial commit.
-race reversed_batches upc_tariff_fixture_admin "$(batch "$(line "$m1" 4 "$r7" 154)" "$(line "$m2" 2 "$r8" 204)")" "$(batch "$(line "$m2" 2 "$r9" 205)" "$(line "$m1" 4 "$r10" 155)")" '40001: Stale tariff revision' "$r7,$m1,5,154" "$r8,$m2,3,204"
+race reversed_batches upc_tariff_fixture_admin "$(batch "$g3" "$(line "$m1" 4 "$r7" 154)" "$(line "$m2" 2 "$r8" 204)")" "$(batch "$g4" "$(line "$m2" 2 "$r9" 205)" "$(line "$m1" 4 "$r10" 155)")" '40001: Stale tariff revision' "$r7,$m1,5,154,$g3" "$r8,$m2,3,204,$g3"
 # Revoke after caller is blocked on the second stream, before any write.
-race revoked postgres "SELECT pg_advisory_xact_lock(hashtextextended(jsonb_build_array('tenant-tariff-stream','$a'::uuid,'$m2'::uuid,'monthly',0)::text,0)); UPDATE iam.platform_staff_assignments SET revoked_at=clock_timestamp() WHERE login_role='upc_tariff_fixture_admin';" "$(batch "$(line "$m1" 5 "$r11" 156)" "$(line "$m2" 3 "$r12" 206)")" '42501:'
+race revoked postgres "SELECT pg_advisory_xact_lock(hashtextextended(jsonb_build_array('tenant-tariff-stream','$a'::uuid,'$m2'::uuid,'monthly',0)::text,0)); UPDATE iam.platform_staff_assignments SET revoked_at=clock_timestamp() WHERE login_role='upc_tariff_fixture_admin';" "$(batch "$g5" "$(line "$m1" 5 "$r11" 156)" "$(line "$m2" 3 "$r12" 206)")" '42501:'
 psql_ci -c "UPDATE iam.platform_staff_assignments SET revoked_at=NULL WHERE login_role='upc_tariff_fixture_admin'"
 [[ "$(psql_ci -c "SELECT count(*) FROM platform.tenant_tariff_versions")" == 9 ]]
-echo 'PASS batch contention/revocation suite; disposable service only'
+r13=c8500000-0000-4000-8000-000000000013
+r14=c8500000-0000-4000-8000-000000000014
+r15=c8500000-0000-4000-8000-000000000015
+r16=c8500000-0000-4000-8000-000000000016
+race exact_group_replay upc_tariff_fixture_admin "$(batch "$g6" "$(line "$m1" 5 "$r13" 157)" "$(line "$m2" 3 "$r14" 207)")" "$(batch "$g6" "$(line "$m2" 3 "$r14" 207.0000)" "$(line "$m1" 5 "$r13" 157)")" replay "$r13,$m1,6,157,$g6" "$r14,$m2,4,207,$g6"
+race changed_group_payload upc_tariff_fixture_admin "$(batch "$g7" "$(line "$m1" 6 "$r15" 158)" "$(line "$m2" 4 "$r16" 208)")" "$(batch "$g7" "$(line "$m2" 4 "$r16" 209)" "$(line "$m1" 6 "$r15" 158)")" '23505: Tariff request conflict' "$r15,$m1,7,158,$g7" "$r16,$m2,5,208,$g7"
+[[ "$(psql_ci -c "SELECT count(*) FROM platform.tenant_tariff_versions")" == 13 ]]
+echo 'PASS batch contention/revocation/receipt suite; disposable service only'

@@ -2,13 +2,14 @@
 -- Separate candidate API: atomic multi-module tenant proposal, using the
 -- existing single-line append contract. No duplicate storage or audit ledger.
 -- Each line has its own immutable request UUID and expected stream revision.
-CREATE FUNCTION platform.append_tenant_tariff_batch(p_tenant uuid,p_lines jsonb)
-RETURNS TABLE(request_id uuid,version_id uuid)
+CREATE FUNCTION platform.append_tenant_tariff_batch(p_tenant uuid,p_batch uuid,p_lines jsonb)
+RETURNS TABLE(request_id uuid,version_id uuid,receipt_batch_id uuid)
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $batch$
-DECLARE actor uuid:=platform.require_tariff_approver(); n integer;
+DECLARE actor uuid:=platform.require_tariff_approver(); n integer; group_count integer; matched_count integer;
  item jsonb; line record; r uuid; m uuid; k text; days integer;
 BEGIN
- IF p_tenant IS NULL OR p_lines IS NULL OR jsonb_typeof(p_lines)<>'array'
+ IF p_tenant IS NULL OR p_batch IS NULL OR p_batch='00000000-0000-0000-0000-000000000000'::uuid
+ OR p_lines IS NULL OR jsonb_typeof(p_lines)<>'array'
  THEN RAISE EXCEPTION 'Invalid tariff batch' USING ERRCODE='22023'; END IF;
  n:=jsonb_array_length(p_lines);
  IF n<1 OR n>40 THEN RAISE EXCEPTION 'Invalid tariff batch size' USING ERRCODE='22023'; END IF;
@@ -39,6 +40,8 @@ BEGIN
  OR EXISTS(SELECT 1 FROM jsonb_array_elements(p_lines) j(x)
    GROUP BY (x->>'moduleId')::uuid,x->>'period',(x->>'customDays')::integer HAVING count(*)>1)
  THEN RAISE EXCEPTION 'Duplicate tariff batch scope or request' USING ERRCODE='22023'; END IF;
+ -- Group identity is tenant-scoped and locked before request and stream locks.
+ PERFORM pg_advisory_xact_lock(hashtextextended(jsonb_build_array('tenant-tariff-batch',p_tenant,p_batch)::text,0));
  -- Lock every request first, then every stream in deterministic order.
  -- Reentrant transaction locks in append_tenant_tariff are intentional.
  FOR r IN SELECT DISTINCT (x->>'requestId')::uuid FROM jsonb_array_elements(p_lines) j(x) ORDER BY 1 LOOP
@@ -50,24 +53,28 @@ BEGIN
  END LOOP;
  IF platform.require_tariff_approver() IS DISTINCT FROM actor THEN
   RAISE EXCEPTION 'Tariff authority changed after batch lock' USING ERRCODE='42501'; END IF;
- -- Disallow mixing a previously committed request with a new one. An
- -- entire exact replay is permitted; a partial replay cannot append new rows.
- SELECT count(*) INTO n FROM platform.tenant_tariff_versions v
- WHERE v.tenant_id=p_tenant AND v.request_id IN
+ -- Exact original group membership; private writer also checks typed payload and actor.
+ SELECT count(*) INTO group_count FROM platform.tenant_tariff_versions v
+ WHERE v.tenant_id=p_tenant AND v.batch_id=p_batch;
+ SELECT count(*),count(*) FILTER(WHERE v.batch_id=p_batch) INTO n,matched_count
+ FROM platform.tenant_tariff_versions v WHERE v.tenant_id=p_tenant AND v.request_id IN
   (SELECT (x->>'requestId')::uuid FROM jsonb_array_elements(p_lines) j(x));
- IF n<>0 AND n<>jsonb_array_length(p_lines) THEN
-  RAISE EXCEPTION 'Partial tariff batch replay' USING ERRCODE='23505'; END IF;
+ IF (group_count=0 AND n<>0)
+ OR (group_count<>0 AND (group_count<>jsonb_array_length(p_lines)
+  OR n<>group_count OR matched_count<>group_count))
+ THEN RAISE EXCEPTION 'Tariff batch identity or membership conflict' USING ERRCODE='23505'; END IF;
  FOR line IN SELECT x FROM jsonb_array_elements(p_lines) j(x)
   ORDER BY (x->>'moduleId')::uuid,x->>'period',(x->>'customDays')::integer LOOP
   request_id:=(line.x->>'requestId')::uuid;
-  version_id:=platform.append_tenant_tariff(p_tenant,(line.x->>'moduleId')::uuid,line.x->>'period',
+  version_id:=platform.append_tenant_tariff_internal(p_tenant,(line.x->>'moduleId')::uuid,line.x->>'period',
    (line.x->>'customDays')::integer,(line.x->>'expectedRevision')::bigint,request_id,
    line.x->>'priceState',(line.x->>'amount')::numeric,line.x->>'currency',line.x->>'unit',
    (line.x->>'fixedDiscount')::numeric,(line.x->>'percentDiscount')::numeric,
-   (line.x->>'startsOn')::date,(line.x->>'endsBefore')::date,line.x->>'reason');
+   (line.x->>'startsOn')::date,(line.x->>'endsBefore')::date,line.x->>'reason',p_batch);
+  receipt_batch_id:=p_batch;
   RETURN NEXT;
  END LOOP;
 END $batch$;
-ALTER FUNCTION platform.append_tenant_tariff_batch(uuid,jsonb) OWNER TO upc_tariff_executor;
-REVOKE ALL ON FUNCTION platform.append_tenant_tariff_batch(uuid,jsonb) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION platform.append_tenant_tariff_batch(uuid,jsonb) TO upc_tariff_approver;
+ALTER FUNCTION platform.append_tenant_tariff_batch(uuid,uuid,jsonb) OWNER TO upc_tariff_executor;
+REVOKE ALL ON FUNCTION platform.append_tenant_tariff_batch(uuid,uuid,jsonb) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION platform.append_tenant_tariff_batch(uuid,uuid,jsonb) TO upc_tariff_approver;

@@ -19,6 +19,7 @@ CREATE TABLE platform.tenant_tariff_versions (
  OR (period<>'custom' AND custom_days=0)),
  revision bigint NOT NULL CHECK(revision>0),
  request_id uuid NOT NULL,
+ batch_id uuid CHECK(batch_id IS NULL OR batch_id<>'00000000-0000-0000-0000-000000000000'::uuid),
  price_state text NOT NULL CHECK(price_state IN ('known','unknown','quote-required','withdrawn')),
  amount numeric(20,4),
  currency text NOT NULL CHECK(currency ~ '^[A-Z]{3}$'),
@@ -39,6 +40,7 @@ CREATE TABLE platform.tenant_tariff_versions (
  CHECK (percent_discount IS NULL OR (percent_discount BETWEEN 0 AND 100 AND percent_discount<>'NaN'::numeric)),
  CHECK (fixed_discount IS NULL OR percent_discount IS NULL)
 );
+CREATE INDEX tenant_tariff_batch_members_idx ON platform.tenant_tariff_versions(tenant_id,batch_id,request_id) WHERE batch_id IS NOT NULL;
 ALTER TABLE platform.tenant_tariff_versions ENABLE ROW LEVEL SECURITY;
 ALTER TABLE platform.tenant_tariff_versions FORCE ROW LEVEL SECURITY;
 REVOKE ALL ON platform.tenant_tariff_versions FROM PUBLIC;
@@ -81,15 +83,17 @@ END $$;
 ALTER FUNCTION platform.require_tariff_approver() OWNER TO upc_tariff_executor;
 REVOKE ALL ON FUNCTION platform.require_tariff_approver() FROM PUBLIC;
 
-CREATE FUNCTION platform.append_tenant_tariff(
+CREATE FUNCTION platform.append_tenant_tariff_internal(
  p_tenant uuid,p_module uuid,p_period text,p_days integer,p_expected bigint,p_request uuid,
  p_state text,p_amount numeric,p_currency text,p_unit text,p_fixed numeric,p_percent numeric,
- p_start date,p_end date,p_reason text) RETURNS uuid
+ p_start date,p_end date,p_reason text,p_batch uuid) RETURNS uuid
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
 DECLARE actor uuid:=platform.require_tariff_approver(); prior platform.tenant_tariff_versions%ROWTYPE;
  current_revision bigint; v_id uuid;
 BEGIN
  IF p_tenant IS NULL OR p_module IS NULL OR p_request IS NULL OR p_expected IS NULL
+ OR p_request='00000000-0000-0000-0000-000000000000'::uuid
+ OR p_batch='00000000-0000-0000-0000-000000000000'::uuid
  OR p_expected<0 OR p_expected=9223372036854775807 OR p_period IS NULL OR p_days IS NULL
  OR p_period NOT IN ('monthly','quarterly','semiannual','yearly','custom')
  OR (p_period='custom' AND p_days NOT BETWEEN 1 AND 3660)
@@ -112,9 +116,9 @@ BEGIN
   RAISE EXCEPTION 'Tariff authority changed after lock' USING ERRCODE='42501'; END IF;
  SELECT * INTO prior FROM platform.tenant_tariff_versions WHERE tenant_id=p_tenant AND request_id=p_request;
  IF FOUND THEN
-  IF ROW(prior.module_id,prior.period,prior.custom_days,prior.revision,prior.recorded_by,prior.price_state,
+  IF ROW(prior.batch_id,prior.module_id,prior.period,prior.custom_days,prior.revision,prior.recorded_by,prior.price_state,
     prior.amount,prior.currency,prior.unit,prior.fixed_discount,prior.percent_discount,prior.valid_during,prior.reason)
-    IS DISTINCT FROM ROW(p_module,p_period,p_days,p_expected+1,actor,p_state,p_amount,p_currency,p_unit,
+    IS DISTINCT FROM ROW(p_batch,p_module,p_period,p_days,p_expected+1,actor,p_state,p_amount,p_currency,p_unit,
     p_fixed,p_percent,daterange(p_start,p_end,'[)'),p_reason)
   THEN RAISE EXCEPTION 'Tariff request conflict' USING ERRCODE='23505'; END IF;
   RETURN prior.version_id;
@@ -134,15 +138,28 @@ BEGIN
   RAISE EXCEPTION 'Stale tariff revision' USING ERRCODE='40001'; END IF;
  -- No cross-period aggregation or implicit grant; highest effective revision
  -- supersedes earlier revisions. A future version cannot take effect early.
- INSERT INTO platform.tenant_tariff_versions(tenant_id,module_id,period,custom_days,revision,request_id,
+ INSERT INTO platform.tenant_tariff_versions(tenant_id,module_id,period,custom_days,revision,request_id,batch_id,
  price_state,amount,currency,unit,fixed_discount,percent_discount,valid_during,reason,recorded_by)
- VALUES(p_tenant,p_module,p_period,p_days,p_expected+1,p_request,p_state,p_amount,p_currency,p_unit,
+ VALUES(p_tenant,p_module,p_period,p_days,p_expected+1,p_request,p_batch,p_state,p_amount,p_currency,p_unit,
  p_fixed,p_percent,daterange(p_start,p_end,'[)'),p_reason,actor)
  RETURNING version_id INTO v_id;
  INSERT INTO ops.audit_events(tenant_id,actor_user_id,event_type,entity_type,entity_id)
  VALUES(p_tenant,actor,'tariff-version-appended','platform.tenant_tariff_versions',v_id);
  RETURN v_id;
 END $$;
+ALTER FUNCTION platform.append_tenant_tariff_internal(uuid,uuid,text,integer,bigint,uuid,text,numeric,text,text,numeric,numeric,date,date,text,uuid)
+ OWNER TO upc_tariff_executor;
+REVOKE ALL ON FUNCTION platform.append_tenant_tariff_internal(uuid,uuid,text,integer,bigint,uuid,text,numeric,text,text,numeric,numeric,date,date,text,uuid) FROM PUBLIC,upc_tariff_approver;
+
+-- Standalone requests cannot replay a group member.
+CREATE FUNCTION platform.append_tenant_tariff(
+ p_tenant uuid,p_module uuid,p_period text,p_days integer,p_expected bigint,p_request uuid,
+ p_state text,p_amount numeric,p_currency text,p_unit text,p_fixed numeric,p_percent numeric,
+ p_start date,p_end date,p_reason text) RETURNS uuid
+LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog AS $single$
+ SELECT platform.append_tenant_tariff_internal(p_tenant,p_module,p_period,p_days,p_expected,p_request,
+ p_state,p_amount,p_currency,p_unit,p_fixed,p_percent,p_start,p_end,p_reason,NULL::uuid)
+$single$;
 ALTER FUNCTION platform.append_tenant_tariff(uuid,uuid,text,integer,bigint,uuid,text,numeric,text,text,numeric,numeric,date,date,text)
  OWNER TO upc_tariff_executor;
 REVOKE ALL ON FUNCTION platform.append_tenant_tariff(uuid,uuid,text,integer,bigint,uuid,text,numeric,text,text,numeric,numeric,date,date,text) FROM PUBLIC;
