@@ -19,82 +19,8 @@ CREATE TEMP TABLE old_versions AS SELECT to_jsonb(v) AS row FROM platform.tenant
 CREATE TEMP TABLE old_audits AS SELECT to_jsonb(a) AS row FROM ops.audit_events a;
 CREATE TEMP TABLE old_audit_policies AS SELECT to_jsonb(p) AS row FROM pg_policies p
  WHERE schemaname='ops' AND tablename='audit_events';
--- Real scope discriminator, not a made-up tenant FK. Preserve exactly the old
--- per-tenant identity, including possible identical UUIDs across tenants.
--- No CASCADE: any existing dependent FK makes this candidate fail closed.
-ALTER TABLE platform.tenant_tariff_versions DROP CONSTRAINT tenant_tariff_versions_pkey,
- ALTER COLUMN tenant_id DROP NOT NULL,
- ADD COLUMN tariff_scope_key text GENERATED ALWAYS AS
-  (CASE WHEN tenant_id IS NULL THEN 'global' ELSE 'tenant:'||tenant_id::text END) STORED,
- ADD PRIMARY KEY(tariff_scope_key,version_id);
-ALTER TABLE platform.tenant_tariff_versions
- DROP CONSTRAINT tenant_tariff_versions_tenant_id_request_id_key,
- ADD UNIQUE NULLS NOT DISTINCT(tenant_id,request_id);
--- Locate stream uniqueness by its exact columns; PostgreSQL may truncate name.
-DO $$ DECLARE n name; BEGIN
- SELECT conname INTO STRICT n FROM pg_constraint
- WHERE conrelid='platform.tenant_tariff_versions'::regclass AND contype='u'
- AND pg_get_constraintdef(oid)='UNIQUE (tenant_id, module_id, period, custom_days, revision)';
- EXECUTE format('ALTER TABLE platform.tenant_tariff_versions DROP CONSTRAINT %I',n);
-END $$;
-ALTER TABLE platform.tenant_tariff_versions
- ADD UNIQUE NULLS NOT DISTINCT(tenant_id,module_id,period,custom_days,revision),
- ADD CHECK(tenant_id IS NOT NULL OR batch_id IS NULL);
-ALTER TABLE ops.audit_events DROP CONSTRAINT audit_events_pkey,
- ALTER COLUMN tenant_id DROP NOT NULL,
- ADD COLUMN audit_scope_key text GENERATED ALWAYS AS
-  (CASE WHEN tenant_id IS NULL THEN 'global' ELSE 'tenant:'||tenant_id::text END) STORED,
- ADD PRIMARY KEY(audit_scope_key,event_id);
--- Existing tenant policies are not changed. Global insertion is narrower than
--- general executor access: actual global version, actor, explicit authority.
-CREATE POLICY global_tariff_version_audit ON ops.audit_events
- FOR INSERT TO upc_tariff_executor WITH CHECK(
- tenant_id IS NULL AND event_type='tariff-version-appended'
- AND entity_type='platform.tenant_tariff_versions'
- AND pg_has_role(session_user,'upc_global_tariff_approver','MEMBER')
- AND pg_has_role(session_user,'upc_tariff_approver','MEMBER')
- AND EXISTS(SELECT 1 FROM platform.tenant_tariff_versions v
- WHERE v.tenant_id IS NULL AND v.version_id=audit_events.entity_id
- AND v.recorded_by=audit_events.actor_user_id)
- AND EXISTS(SELECT 1 FROM iam.platform_staff_assignments s
- WHERE s.login_role=session_user::name AND s.is_superadmin AND s.revoked_at IS NULL
- AND s.user_id=audit_events.actor_user_id)
- AND iam.current_tenant_id() IS NULL);
-GRANT USAGE ON SCHEMA platform TO upc_global_tariff_approver;
-CREATE FUNCTION platform.append_global_module_tariff(
- p_module uuid,p_period text,p_days integer,p_expected bigint,p_request uuid,
- p_state text,p_amount numeric,p_currency text,p_unit text,p_fixed numeric,p_percent numeric,
- p_start date,p_end date,p_reason text) RETURNS uuid
-LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog AS $global$
- SELECT platform.append_tenant_tariff_internal(NULL::uuid,p_module,p_period,p_days,p_expected,p_request,
- p_state,p_amount,p_currency,p_unit,p_fixed,p_percent,p_start,p_end,p_reason,NULL::uuid)
-$global$;
-ALTER FUNCTION platform.append_global_module_tariff(uuid,text,integer,bigint,uuid,text,numeric,text,text,numeric,numeric,date,date,text) OWNER TO upc_tariff_executor;
-REVOKE ALL ON FUNCTION platform.append_global_module_tariff(uuid,text,integer,bigint,uuid,text,numeric,text,text,numeric,numeric,date,date,text) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION platform.append_global_module_tariff(uuid,text,integer,bigint,uuid,text,numeric,text,text,numeric,numeric,date,date,text) TO upc_global_tariff_approver;
--- Test-only explicit global reader. No implicit public or tenant base access.
-CREATE FUNCTION platform.read_global_module_tariff(p_module uuid,p_period text,p_days integer,p_as_of date)
-RETURNS TABLE(version_id uuid,revision bigint,price_state text,amount numeric,currency text,unit text,
- fixed_discount numeric,percent_discount numeric,valid_during daterange)
-LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $global$
-BEGIN
- PERFORM platform.require_tariff_approver();
- IF NOT pg_has_role(session_user,'upc_global_tariff_approver','MEMBER') THEN
-  RAISE EXCEPTION 'Explicit global tariff authority required' USING ERRCODE='42501'; END IF;
- IF p_module IS NULL OR p_as_of IS NULL OR NOT isfinite(p_as_of) THEN
-  RAISE EXCEPTION 'Invalid global tariff scope' USING ERRCODE='22023'; END IF;
- RETURN QUERY SELECT v.version_id,v.revision,
- CASE WHEN NOT(v.valid_during @> p_as_of) THEN 'expired' ELSE v.price_state END,
- CASE WHEN v.valid_during @> p_as_of THEN v.amount END,v.currency,v.unit,
- CASE WHEN v.valid_during @> p_as_of THEN v.fixed_discount END,
- CASE WHEN v.valid_during @> p_as_of THEN v.percent_discount END,v.valid_during
- FROM platform.tenant_tariff_versions v
- WHERE v.tenant_id IS NULL AND v.module_id=p_module AND v.period=p_period AND v.custom_days=p_days
- AND lower(v.valid_during)<=p_as_of ORDER BY v.revision DESC LIMIT 1;
-END $global$;
-ALTER FUNCTION platform.read_global_module_tariff(uuid,text,integer,date) OWNER TO upc_tariff_executor;
-REVOKE ALL ON FUNCTION platform.read_global_module_tariff(uuid,text,integer,date) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION platform.read_global_module_tariff(uuid,text,integer,date) TO upc_global_tariff_approver;
+SET LOCAL upc.global_tariff_prototype='fixture-only';
+\ir global-scope-setup.sql
 
 -- Tenant-only approver cannot use global API even with NULL tenant scope.
 SET SESSION AUTHORIZATION upc_tariff_fixture_admin;
@@ -156,16 +82,32 @@ DO $$ BEGIN
  EXCEPTION WHEN insufficient_privilege THEN NULL; END;
 END $$;
 RESET SESSION AUTHORIZATION;
+-- Prove RLS with a real permitted reader, not merely a denied reader.
+INSERT INTO iam.roles(tenant_id,role_id,role_key) VALUES
+ ('c8000000-0000-4000-8000-000000000001','c8900000-0000-4000-8000-000000000001','global-fixture-audit-reader');
+INSERT INTO iam.role_grants(tenant_id,role_id,permission_key) VALUES
+ ('c8000000-0000-4000-8000-000000000001','c8900000-0000-4000-8000-000000000001','ops.audit.read');
+INSERT INTO iam.membership_roles(tenant_id,user_id,role_id) VALUES
+ ('c8000000-0000-4000-8000-000000000001','c8100000-0000-4000-8000-000000000003','c8900000-0000-4000-8000-000000000001');
+-- Exact expected own-tenant audit rows, available to the fixture via temp view.
+CREATE TEMP TABLE expected_audit_reader AS
+ SELECT to_jsonb(a) AS row FROM ops.audit_events a
+ WHERE tenant_id='c8000000-0000-4000-8000-000000000001';
+GRANT SELECT ON expected_audit_reader TO upc_tariff_fixture_tenant;
 SET SESSION AUTHORIZATION upc_tariff_fixture_tenant;
 DO $$ BEGIN
  BEGIN
   PERFORM platform.read_global_module_tariff('c8200000-0000-4000-8000-000000000001','monthly',0,current_date);
   RAISE EXCEPTION 'FAIL tenant global read';
  EXCEPTION WHEN insufficient_privilege THEN NULL; END;
- -- Existing tenant audit RLS cannot reveal platform-scope rows, even if a
- -- tenant later has audit permission. Inspect policy preservation below.
- IF EXISTS(SELECT 1 FROM ops.audit_events WHERE tenant_id IS NULL)
- THEN RAISE EXCEPTION 'FAIL global audit leaked to tenant'; END IF;
+ IF NOT iam.has_permission('ops.audit.read')
+ OR NOT EXISTS(SELECT 1 FROM expected_audit_reader)
+ OR NOT EXISTS(SELECT 1 FROM ops.audit_events WHERE entity_type='platform.tenant_tariff_versions')
+ OR EXISTS(SELECT row FROM expected_audit_reader EXCEPT SELECT to_jsonb(a) FROM ops.audit_events a)
+ OR EXISTS(SELECT to_jsonb(a) FROM ops.audit_events a EXCEPT SELECT row FROM expected_audit_reader)
+ OR EXISTS(SELECT 1 FROM ops.audit_events WHERE tenant_id IS DISTINCT FROM iam.current_tenant_id())
+ THEN RAISE EXCEPTION 'FAIL permitted tenant audit reader scope or visibility'; END IF;
+ RAISE NOTICE 'PASS real permitted audit reader sees exactly own tenant audit rows, no global or foreign tenant audit';
 END $$;
 RESET SESSION AUTHORIZATION;
 -- Inject shared audit rejection and prove the same version/request did not survive.
@@ -204,6 +146,12 @@ DO $$ BEGIN
  OR EXISTS(SELECT row FROM old_audit_policies EXCEPT SELECT to_jsonb(p) FROM pg_policies p WHERE schemaname='ops' AND tablename='audit_events')
  OR (SELECT snapshot FROM global_before) IS DISTINCT FROM (SELECT snapshot FROM global_history)
  THEN RAISE EXCEPTION 'FAIL existing tenant versions/audits/policies/billing/grants changed'; END IF;
+ IF NOT EXISTS(SELECT 1 FROM pg_constraint WHERE conrelid='ops.audit_events'::regclass
+  AND contype='u' AND pg_get_constraintdef(oid)='UNIQUE (tenant_id, event_id)')
+ OR NOT EXISTS(SELECT 1 FROM pg_constraint WHERE conrelid='platform.tenant_tariff_versions'::regclass
+  AND contype='u' AND pg_get_constraintdef(oid)='UNIQUE (tenant_id, version_id)')
+ THEN RAISE EXCEPTION 'FAIL original tenant reference keys missing'; END IF;
+ RAISE NOTICE 'PASS original tenant reference keys retained';
  RAISE NOTICE 'PASS global authority, shared global audit, failed audit rollback, original tenant rows/policies and financial/grant history unchanged';
 END $$;
 ROLLBACK;

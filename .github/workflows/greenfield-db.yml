@@ -2216,3 +2216,10 @@ jobs:
           test "$(docker exec "$PG_CONTAINER" psql -X -qAt -U postgres -d upc_greenfield_test -v ON_ERROR_STOP=1 -c "SELECT count(*)=13 AND count(*) FILTER(WHERE tenant_id IS NULL)=0 FROM platform.tenant_tariff_versions")" = t
           test "$(docker exec "$PG_CONTAINER" psql -X -qAt -U postgres -d upc_greenfield_test -v ON_ERROR_STOP=1 -c "SELECT to_regprocedure('platform.append_global_module_tariff(uuid,text,integer,bigint,uuid,text,numeric,text,text,numeric,numeric,date,date,text)') IS NULL AND NOT EXISTS(SELECT 1 FROM pg_attribute WHERE attrelid='ops.audit_events'::regclass AND attname='audit_scope_key' AND NOT attisdropped)")" = t
           echo "PASS global scope DDL and data rolled back"
+
+      - name: Verify actual competing global module tariff transactions
+        env:
+          PG_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          bash -n db/prototypes/tenant_tariff/global-concurrency.sh
+          bash db/prototypes/tenant_tariff/global-concurrency.sh
