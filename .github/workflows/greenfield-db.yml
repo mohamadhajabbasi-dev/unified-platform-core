@@ -2213,3 +2213,5 @@ jobs:
           bash db/tests/upgrade/0129_quote_batch_concurrency.sh
           bash -n db/tests/upgrade/0130_module_post_lock_authorization.sh
           bash db/tests/upgrade/0130_module_post_lock_authorization.sh
+          bash -n db/tests/upgrade/0131_tenant_role_review.sh
+          bash db/tests/upgrade/0131_tenant_role_review.sh
