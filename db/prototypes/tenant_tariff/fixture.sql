@@ -29,7 +29,7 @@ INSERT INTO platform.modules(module_id,module_key,version_label) VALUES
  ('c8200000-0000-4000-8000-000000000001','tariff-fixture-module','test');
 -- Populate prior billing and entitlement through existing approved functions.
 SET SESSION AUTHORIZATION upc_tariff_fixture_admin;
-DO $
+DO $$
 DECLARE a uuid:='c8000000-0000-4000-8000-000000000001'; d date:=(clock_timestamp() AT TIME ZONE 'UTC')::date;
  sid uuid; iid uuid;
 BEGIN
@@ -38,7 +38,7 @@ BEGIN
  iid:=platform.issue_subscription_invoice(a,sid,d+7);
  PERFORM platform.record_billing_payment(a,iid,'synthetic','tariff-fixture','prior-receipt',1000,'IRR',clock_timestamp());
  PERFORM platform.record_module_decision(a,'tariff-fixture-module',true,NULL,'Synthetic prior entitlement');
-END $;
+END $$;
 RESET SESSION AUTHORIZATION;
 CREATE TEMP VIEW tariff_financial_snapshot AS SELECT
  (SELECT COALESCE(jsonb_agg(to_jsonb(s) ORDER BY tenant_id,subscription_id),'[]'::jsonb) FROM platform.subscriptions s) AS subscriptions,
@@ -47,17 +47,17 @@ CREATE TEMP VIEW tariff_financial_snapshot AS SELECT
  (SELECT COALESCE(jsonb_agg(to_jsonb(m) ORDER BY tenant_id,subscription_id,module_id),'[]'::jsonb) FROM platform.subscription_modules m) AS purchased_modules,
  (SELECT COALESCE(jsonb_agg(to_jsonb(g) ORDER BY decision_id),'[]'::jsonb) FROM platform.tenant_module_grants g) AS grants;
 CREATE TEMP TABLE before_tariff AS SELECT * FROM tariff_financial_snapshot;
-DO $ BEGIN
+DO $$ BEGIN
  IF EXISTS(SELECT 1 FROM before_tariff WHERE subscriptions='[]' OR invoices='[]' OR payments='[]'
  OR purchased_modules='[]' OR grants='[]') THEN RAISE EXCEPTION 'FAIL historical fixture empty'; END IF;
-END $;
+END $$;
 -- Synthetic failure injected solely in this rollback fixture.
-CREATE FUNCTION ops.tariff_fixture_reject_audit() RETURNS trigger LANGUAGE plpgsql SET search_path=pg_catalog AS $
+CREATE FUNCTION ops.tariff_fixture_reject_audit() RETURNS trigger LANGUAGE plpgsql SET search_path=pg_catalog AS $$
 BEGIN
  IF NEW.event_type='tariff-version-appended' AND current_setting('upc.tariff_fixture_fail_audit',true)='yes'
  THEN RAISE EXCEPTION 'Synthetic tariff audit failure' USING ERRCODE='P0001'; END IF;
  RETURN NEW;
-END $;
+END $$;
 CREATE TRIGGER tariff_fixture_reject_audit BEFORE INSERT ON ops.audit_events
  FOR EACH ROW EXECUTE FUNCTION ops.tariff_fixture_reject_audit();
 SET SESSION AUTHORIZATION upc_tariff_fixture_admin;
