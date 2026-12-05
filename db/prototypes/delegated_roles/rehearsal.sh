@@ -23,6 +23,11 @@ psql_ci < db/prototypes/module_price_batch_identity/rehearsal.sql
 snapshot >"$tmp/after-price-convergence"
 cmp "$tmp/prior" "$tmp/after-price-convergence"
 echo 'PASS convergence rehearsal leaves all prior domain/pricing/IAM rows unchanged'
+bash -n db/prototypes/module_price_batch_identity/committed_receipt.sh
+bash db/prototypes/module_price_batch_identity/committed_receipt.sh
+snapshot >"$tmp/after-committed-receipt"
+cmp "$tmp/prior" "$tmp/after-committed-receipt"
+echo 'PASS committed receipt rehearsal preserves source database snapshot'
 psql_ci < db/prototypes/delegated_roles/storage.sql
 snapshot >"$tmp/after-ddl"
 cmp "$tmp/prior" "$tmp/after-ddl"
