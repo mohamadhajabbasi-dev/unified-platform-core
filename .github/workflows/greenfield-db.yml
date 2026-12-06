@@ -2217,3 +2217,29 @@ jobs:
           bash db/tests/upgrade/0131_tenant_role_review.sh
           bash -n db/prototypes/delegated_roles/rehearsal.sh
           bash db/prototypes/delegated_roles/rehearsal.sh
+
+
+  module-security-independence:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: upc_greenfield_test
+          POSTGRES_HOST_AUTH_METHOD: trust
+        options: >-
+          --health-cmd "pg_isready -U postgres -d upc_greenfield_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+      - name: Verify independent module authorization and role review without SaaS price storage
+        env:
+          PG_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          bash -n db/prototypes/security_independence/rehearsal.sh
+          bash db/prototypes/security_independence/rehearsal.sh
