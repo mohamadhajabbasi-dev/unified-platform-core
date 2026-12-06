@@ -1,3 +1,4 @@
+# CI-GATE-0135: trigger exact integration CI after branch creation; workflow semantics unchanged.
 # CI-GATE-092: retrigger independent main verification of 0118; workflow semantics unchanged.
 # CI-GATE-088: retrigger independent main verification; workflow semantics unchanged.
 name: Greenfield PostgreSQL tests
