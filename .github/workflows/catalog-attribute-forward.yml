@@ -1,0 +1,38 @@
+name: Catalog attribute forward rehearsal
+on:
+  push:
+    branches: [feature/upc-catalog-attribute-forward]
+    paths:
+      - 'docs/candidates/catalog_attribute_lifecycle/**'
+      - '.github/workflows/catalog-attribute-forward.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  catalog-attribute-forward:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: upc_greenfield_test
+          POSTGRES_HOST_AUTH_METHOD: trust
+        options: >-
+          --health-cmd "pg_isready -U postgres -d upc_greenfield_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - run: python3 db/check_migrations.py
+      - name: Apply exact 0132 baseline in disposable service
+        env:
+          PG_CONTAINER: ${{ job.services.postgres.id }}
+        run: bash db/ci/apply_migrations.sh 0132_direct_master_entitlement.sql
+      - name: Populated upgrade and actual lock-wait acceptance
+        env:
+          PG_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          bash -n docs/candidates/catalog_attribute_lifecycle/upgrade.sh
+          bash docs/candidates/catalog_attribute_lifecycle/upgrade.sh
