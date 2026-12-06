@@ -2243,3 +2243,10 @@ jobs:
         run: |
           bash -n db/prototypes/security_independence/rehearsal.sh
           bash db/prototypes/security_independence/rehearsal.sh
+
+      - name: Verify combined six-writer entitlement candidate on populated independent schema
+        env:
+          PG_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          bash -n db/prototypes/metadata_entitlement/rehearsal.sh
+          bash db/prototypes/metadata_entitlement/rehearsal.sh
