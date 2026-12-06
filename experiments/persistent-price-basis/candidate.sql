@@ -99,19 +99,52 @@ END $fn$;
 ALTER FUNCTION catalog.revise_price_basis_rule(uuid,text,bigint,boolean,text,numeric,numeric) OWNER TO upc_pricing_executor;
 REVOKE ALL ON FUNCTION catalog.revise_price_basis_rule(uuid,text,bigint,boolean,text,numeric,numeric) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION catalog.revise_price_basis_rule(uuid,text,bigint,boolean,text,numeric,numeric) TO upc_runtime;
+-- Command receipts are not a price master: only immutable input and successor IDs.
+-- There is no generic pricing-command receipt in the existing schema. Keep it
+-- private to the established NOLOGIN executor and commit it with the price write.
+CREATE TABLE catalog.price_basis_batch_receipts(
+ tenant_id uuid NOT NULL REFERENCES core.tenants(tenant_id),
+ request_id uuid NOT NULL,
+ request_payload jsonb NOT NULL CHECK(jsonb_typeof(request_payload)='object'),
+ successor_ids jsonb NOT NULL CHECK(jsonb_typeof(successor_ids)='object'),
+ PRIMARY KEY(tenant_id,request_id)
+);
+ALTER TABLE catalog.price_basis_batch_receipts ENABLE ROW LEVEL SECURITY;
+ALTER TABLE catalog.price_basis_batch_receipts FORCE ROW LEVEL SECURITY;
+CREATE POLICY price_basis_receipt_read ON catalog.price_basis_batch_receipts FOR SELECT TO upc_pricing_executor USING(tenant_id=iam.current_tenant_id() AND iam.has_permission('catalog.read') AND iam.has_permission('catalog.price.write') AND platform.module_enabled('catalog') AND platform.has_paid_entitlement('catalog'));
+CREATE POLICY price_basis_receipt_insert ON catalog.price_basis_batch_receipts FOR INSERT TO upc_pricing_executor WITH CHECK(tenant_id=iam.current_tenant_id() AND iam.has_permission('catalog.read') AND iam.has_permission('catalog.price.write') AND platform.module_enabled('catalog') AND platform.has_paid_entitlement('catalog'));
+REVOKE ALL ON catalog.price_basis_batch_receipts FROM PUBLIC,upc_runtime;
+GRANT SELECT,INSERT ON catalog.price_basis_batch_receipts TO upc_pricing_executor;
+-- Preserve the existing canonical invoker writer. Only its exact DML columns
+-- are available through this guarded definer entrypoint; no new write role.
+GRANT EXECUTE ON FUNCTION catalog.adjust_price_batch(uuid[],text,numeric,text,numeric,timestamptz,jsonb,jsonb) TO upc_pricing_executor;
+GRANT UPDATE(valid_during),INSERT(tenant_id,price_id,variant_id,price_list_id,amount,minimum_quantity,valid_during) ON catalog.price_entries TO upc_pricing_executor;
+GRANT INSERT(tenant_id,price_id,quantity_range,tier_amount) ON catalog.price_quantity_tiers TO upc_pricing_executor;
+CREATE POLICY price_basis_executor_period ON catalog.price_entries FOR UPDATE TO upc_pricing_executor USING(tenant_id=iam.current_tenant_id() AND iam.has_permission('catalog.read') AND iam.has_permission('catalog.price.write') AND platform.module_enabled('catalog') AND platform.has_paid_entitlement('catalog')) WITH CHECK(tenant_id=iam.current_tenant_id() AND iam.has_permission('catalog.read') AND iam.has_permission('catalog.price.write') AND platform.module_enabled('catalog') AND platform.has_paid_entitlement('catalog'));
+CREATE POLICY price_basis_executor_entry ON catalog.price_entries FOR INSERT TO upc_pricing_executor WITH CHECK(tenant_id=iam.current_tenant_id() AND iam.has_permission('catalog.read') AND iam.has_permission('catalog.price.write') AND platform.module_enabled('catalog') AND platform.has_paid_entitlement('catalog'));
+CREATE POLICY price_basis_executor_tier ON catalog.price_quantity_tiers FOR INSERT TO upc_pricing_executor WITH CHECK(tenant_id=iam.current_tenant_id() AND iam.has_permission('catalog.read') AND iam.has_permission('catalog.price.write') AND platform.module_enabled('catalog') AND platform.has_paid_entitlement('catalog'));
 -- Load persisted relationships under the SAME tenant pricing lock, then delegate
 -- all actual temporal price mutations to the existing canonical 0136 writer.
-CREATE FUNCTION catalog.adjust_configured_price_batch(p_expected_original_ids uuid[],p_kind text,p_delta numeric,p_currency text,p_quantum numeric,p_at timestamptz,p_tier_amounts jsonb DEFAULT NULL)
-RETURNS jsonb LANGUAGE plpgsql SECURITY INVOKER SET search_path=pg_catalog AS $fn$
-DECLARE t uuid:=iam.current_tenant_id(); base_id uuid; e record; r record; target_id uuid; expanded uuid[]:=p_expected_original_ids; rules jsonb:='{}'::jsonb;
+CREATE FUNCTION catalog.adjust_configured_price_batch(p_request_id uuid,p_expected_original_ids uuid[],p_kind text,p_delta numeric,p_currency text,p_quantum numeric,p_at timestamptz,p_tier_amounts jsonb DEFAULT NULL)
+RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $fn$
+DECLARE t uuid:=iam.current_tenant_id(); base_id uuid; e record; r record; target_id uuid; expanded uuid[]:=p_expected_original_ids; rules jsonb:='{}'::jsonb; payload jsonb; receipt catalog.price_basis_batch_receipts%ROWTYPE; result jsonb;
 BEGIN
  IF t IS NULL OR iam.has_permission('catalog.read') IS DISTINCT FROM true OR iam.has_permission('catalog.price.write') IS DISTINCT FROM true OR platform.module_enabled('catalog') IS DISTINCT FROM true OR platform.has_paid_entitlement('catalog') IS DISTINCT FROM true THEN RAISE EXCEPTION 'Price rule access denied' USING ERRCODE='42501'; END IF;
  IF current_setting('transaction_isolation')<>'read committed' THEN RAISE EXCEPTION 'READ COMMITTED required' USING ERRCODE='25000'; END IF;
- IF p_expected_original_ids IS NULL OR array_ndims(p_expected_original_ids) IS DISTINCT FROM 1 OR array_lower(p_expected_original_ids,1) IS DISTINCT FROM 1 OR cardinality(p_expected_original_ids) NOT BETWEEN 1 AND 100
+ IF p_request_id IS NULL OR p_expected_original_ids IS NULL OR array_ndims(p_expected_original_ids) IS DISTINCT FROM 1 OR array_lower(p_expected_original_ids,1) IS DISTINCT FROM 1 OR cardinality(p_expected_original_ids) NOT BETWEEN 1 AND 100
  OR cardinality(p_expected_original_ids)<>(SELECT count(DISTINCT id) FROM unnest(p_expected_original_ids) u(id))
  THEN RAISE EXCEPTION 'Invalid expected original IDs' USING ERRCODE='22023'; END IF;
  PERFORM pg_advisory_xact_lock(hashtextextended(jsonb_build_array('catalog-pricing',t)::text,0));
  IF t IS DISTINCT FROM iam.current_tenant_id() OR iam.has_permission('catalog.read') IS DISTINCT FROM true OR iam.has_permission('catalog.price.write') IS DISTINCT FROM true OR platform.module_enabled('catalog') IS DISTINCT FROM true OR platform.has_paid_entitlement('catalog') IS DISTINCT FROM true THEN RAISE EXCEPTION 'Price rule access denied after lock' USING ERRCODE='42501'; END IF;
+ -- Canonicalize UUID-set order and absolute timestamp; JSONB comparison
+ -- makes exact retries independent of list order, session time zone and rule edits.
+ payload:=jsonb_build_object('original_ids',(SELECT jsonb_agg(id ORDER BY id) FROM unnest(p_expected_original_ids) u(id)),
+  'kind',p_kind,'delta',p_delta,'currency',p_currency,'quantum',p_quantum,'effective_epoch',extract(epoch FROM p_at),'tiers',p_tier_amounts);
+ SELECT * INTO receipt FROM catalog.price_basis_batch_receipts WHERE tenant_id=t AND request_id=p_request_id;
+ IF FOUND THEN
+  IF receipt.request_payload IS DISTINCT FROM payload THEN RAISE EXCEPTION 'Conflicting price batch request ID' USING ERRCODE='22023'; END IF;
+  RETURN receipt.successor_ids;
+ END IF;
  FOREACH base_id IN ARRAY p_expected_original_ids LOOP
   SELECT pe.*,l.currency INTO e FROM catalog.price_entries pe JOIN catalog.price_lists l USING(tenant_id,price_list_id)
    WHERE pe.tenant_id=t AND pe.price_id=base_id AND l.list_key='original' AND l.is_active;
@@ -129,8 +162,11 @@ BEGIN
    rules:=rules||jsonb_build_object(target_id::text,jsonb_build_object('basis_price_id',base_id,'kind',r.adjustment_kind,'delta',r.delta));
   END LOOP;
  END LOOP;
- RETURN catalog.adjust_price_batch(expanded,p_kind,p_delta,p_currency,p_quantum,p_at,NULLIF(rules,'{}'::jsonb),p_tier_amounts);
+ result:=catalog.adjust_price_batch(expanded,p_kind,p_delta,p_currency,p_quantum,p_at,NULLIF(rules,'{}'::jsonb),p_tier_amounts);
+ INSERT INTO catalog.price_basis_batch_receipts(tenant_id,request_id,request_payload,successor_ids) VALUES(t,p_request_id,payload,result);
+ RETURN result;
 END $fn$;
-REVOKE ALL ON FUNCTION catalog.adjust_configured_price_batch(uuid[],text,numeric,text,numeric,timestamptz,jsonb) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION catalog.adjust_configured_price_batch(uuid[],text,numeric,text,numeric,timestamptz,jsonb) TO upc_runtime;
+ALTER FUNCTION catalog.adjust_configured_price_batch(uuid,uuid[],text,numeric,text,numeric,timestamptz,jsonb) OWNER TO upc_pricing_executor;
+REVOKE ALL ON FUNCTION catalog.adjust_configured_price_batch(uuid,uuid[],text,numeric,text,numeric,timestamptz,jsonb) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION catalog.adjust_configured_price_batch(uuid,uuid[],text,numeric,text,numeric,timestamptz,jsonb) TO upc_runtime;
 COMMIT;

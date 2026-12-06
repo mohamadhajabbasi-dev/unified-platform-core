@@ -27,16 +27,16 @@ BEGIN
  (t,'e1450000-0000-4000-8000-000000000002','e1420000-0000-4000-8000-000000000005',int8range(10,NULL,'[)'),750000);
  SELECT jsonb_agg(to_jsonb(p) ORDER BY price_id) INTO old_facts FROM catalog.price_entries p;
  BEGIN
-  PERFORM catalog.adjust_configured_price_batch(ARRAY[base,base2],'percent',10,'IRR',10000,at_time);
+  PERFORM catalog.adjust_configured_price_batch('e1460000-0000-4000-8000-000000000001',ARRAY[base,base2],'percent',10,'IRR',10000,at_time);
   RAISE EXCEPTION 'FAIL missing explicit tiers';
  EXCEPTION WHEN invalid_parameter_value THEN NULL; END;
  BEGIN
-  PERFORM catalog.adjust_configured_price_batch(ARRAY[base,base2],'percent',10,'IRR',1000,at_time);
+  PERFORM catalog.adjust_configured_price_batch('e1460000-0000-4000-8000-000000000001',ARRAY[base,base2],'percent',10,'IRR',1000,at_time);
   RAISE EXCEPTION 'FAIL mismatched quantum';
  EXCEPTION WHEN invalid_parameter_value THEN NULL; END;
  SELECT jsonb_agg(to_jsonb(p) ORDER BY price_id) INTO after_facts FROM catalog.price_entries p;
  IF old_facts IS DISTINCT FROM after_facts THEN RAISE EXCEPTION 'FAIL atomic rejection'; END IF;
- result:=catalog.adjust_configured_price_batch(ARRAY[base,base2],'percent',10,'IRR',10000,at_time,jsonb_build_object('e1450000-0000-4000-8000-000000000001',740000,'e1450000-0000-4000-8000-000000000002',700000));
+ result:=catalog.adjust_configured_price_batch('e1460000-0000-4000-8000-000000000001',ARRAY[base,base2],'percent',10,'IRR',10000,at_time,jsonb_build_object('e1450000-0000-4000-8000-000000000001',740000,'e1450000-0000-4000-8000-000000000002',700000));
  IF (SELECT count(*) FROM jsonb_object_keys(result))<>5 THEN RAISE EXCEPTION 'FAIL automatic expansion'; END IF;
  IF EXISTS(SELECT 1 FROM (VALUES(v,'original',1100000::numeric),(v,'discounted',940000),(v,'colleague',980000),(v,'wholesale',770000),(v2,'original',1320000)) x(variant_id,kind,amount)
   WHERE NOT EXISTS(SELECT 1 FROM catalog.price_entries p JOIN catalog.price_lists l USING(tenant_id,price_list_id) WHERE p.variant_id=x.variant_id AND l.list_key=x.kind AND p.valid_during @> at_time AND p.amount=x.amount)) THEN RAISE EXCEPTION 'FAIL calculated amounts'; END IF;
@@ -45,7 +45,7 @@ BEGIN
  OR NOT EXISTS(SELECT 1 FROM catalog.price_quantity_tiers WHERE price_id=(result->>'e1420000-0000-4000-8000-000000000005')::uuid AND tier_amount=700000)
  THEN RAISE EXCEPTION 'FAIL historical or successor tier'; END IF;
  SELECT jsonb_agg(to_jsonb(p) ORDER BY price_id) INTO old_facts FROM catalog.price_entries p;
- replay:=catalog.adjust_configured_price_batch(ARRAY[base,base2],'percent',10,'IRR',10000,at_time,jsonb_build_object('e1450000-0000-4000-8000-000000000001',740000,'e1450000-0000-4000-8000-000000000002',700000));
+ replay:=catalog.adjust_configured_price_batch('e1460000-0000-4000-8000-000000000001',ARRAY[base,base2],'percent',10,'IRR',10000,at_time,jsonb_build_object('e1450000-0000-4000-8000-000000000001',740000,'e1450000-0000-4000-8000-000000000002',700000));
  SELECT jsonb_agg(to_jsonb(p) ORDER BY price_id) INTO after_facts FROM catalog.price_entries p;
  IF replay IS DISTINCT FROM result OR old_facts IS DISTINCT FROM after_facts THEN RAISE EXCEPTION 'FAIL exact replay'; END IF;
 END $test$;

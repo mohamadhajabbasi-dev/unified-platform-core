@@ -12,10 +12,10 @@ BEGIN
  WHERE upper(old.valid_during)=at_time;
  IF (SELECT count(*) FROM jsonb_object_keys(expected))<>5 THEN RAISE EXCEPTION 'FAIL persisted successors'; END IF;
  SELECT jsonb_agg(to_jsonb(p) ORDER BY price_id) INTO before_rows FROM catalog.price_entries p;
- actual:=catalog.adjust_configured_price_batch(ARRAY[base,base2],'percent',10,'IRR',10000,at_time,jsonb_build_object('e1450000-0000-4000-8000-000000000001',740000,'e1450000-0000-4000-8000-000000000002',700000));
+ actual:=catalog.adjust_configured_price_batch('e1460000-0000-4000-8000-000000000001',ARRAY[base,base2],'percent',10,'IRR',10000,at_time,jsonb_build_object('e1450000-0000-4000-8000-000000000001',740000,'e1450000-0000-4000-8000-000000000002',700000));
  IF actual IS DISTINCT FROM expected THEN RAISE EXCEPTION 'FAIL replay across committed connection'; END IF;
  BEGIN
-  PERFORM catalog.adjust_configured_price_batch(ARRAY[(expected->>base2::text)::uuid],'fixed',1,'IRR',10000,at_time+interval '1 day');
+  PERFORM catalog.adjust_configured_price_batch('e1460000-0000-4000-8000-000000000002',ARRAY[(expected->>base2::text)::uuid],'fixed',1,'IRR',10000,at_time+interval '1 day');
   RAISE EXCEPTION 'FAIL unchanged rounded amount should reject atomically under existing contract';
  EXCEPTION WHEN invalid_parameter_value THEN
   IF SQLERRM NOT LIKE '%unchanged amount%' THEN RAISE; END IF;
@@ -29,6 +29,8 @@ BEGIN
  IF catalog.revise_price_basis_rule(v,'discounted',2,false,'percent',-20,10000)<>3 THEN RAISE EXCEPTION 'FAIL deactivate'; END IF;
  IF catalog.revise_price_basis_rule(v,'discounted',3,true,'percent',-20,10000)<>4 THEN RAISE EXCEPTION 'FAIL reactivate'; END IF;
  IF (SELECT count(*) FROM catalog.price_basis_rules WHERE variant_id=v)<>6 OR NOT EXISTS(SELECT 1 FROM catalog.price_basis_rules WHERE variant_id=v AND revision=1 AND delta=-15 AND is_active) THEN RAISE EXCEPTION 'FAIL immutable version history'; END IF;
+ -- Add a rule to the other variant after the original request completed.
+ PERFORM catalog.configure_price_basis_rule('e1410000-0000-4000-8000-000000000003','discounted','original','percent',-10,10000);
  SELECT jsonb_agg(to_jsonb(p) ORDER BY price_id) INTO after_rows FROM catalog.price_entries p;
  IF before_rows IS DISTINCT FROM after_rows THEN RAISE EXCEPTION 'FAIL replay or metadata-only revision mutated historical prices'; END IF;
  BEGIN
@@ -46,7 +48,7 @@ DO $$ BEGIN
 END $$;
 RESET SESSION AUTHORIZATION;
 DO $$ BEGIN
- IF (SELECT count(*) FROM ops.audit_events WHERE entity_type='catalog.price_basis_rules' AND tenant_id='e1390000-0000-4000-8000-000000000002')<>6 THEN RAISE EXCEPTION 'FAIL committed rule revision audit'; END IF;
+ IF (SELECT count(*) FROM ops.audit_events WHERE entity_type='catalog.price_basis_rules' AND tenant_id='e1390000-0000-4000-8000-000000000002')<>7 THEN RAISE EXCEPTION 'FAIL committed rule revision audit'; END IF;
 END $$;
 COMMIT;
 \echo PASS committed formula and successor replay on separate connection, immutable compare-and-append revision and audit, direct denial, rounded no-change atomic rejection

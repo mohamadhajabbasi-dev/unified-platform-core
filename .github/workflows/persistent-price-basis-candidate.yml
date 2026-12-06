@@ -39,3 +39,4 @@ jobs:
           grep -q '^COMMIT;$' "$RUNNER_TEMP/committed-basis.sql"
           p < "$RUNNER_TEMP/committed-basis.sql"
           p < experiments/persistent-price-basis/reconnect.sql
+          p < experiments/persistent-price-basis/durable-replay.sql
