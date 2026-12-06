@@ -24,6 +24,7 @@ psql_ci < "$dir/prior.sql"
 snapshot > "$tmp/prior"
 relations > "$tmp/relations"
 psql_ci < "$dir/apply.sql"
+psql_ci < "$dir/current_security.sql"
 snapshot > "$tmp/applied"
 relations > "$tmp/relations-applied"
 cmp "$tmp/prior" "$tmp/applied"
@@ -85,7 +86,7 @@ SQL
 race 'same-option' "SELECT catalog.register_attribute_definition('same-option','Option','option',ARRAY['X','Y']);" "SELECT catalog.register_attribute_definition('same-option','Option','option',ARRAY['X','Y']);" replay
 race 'mixed-type' "SELECT catalog.register_attribute_definition('mixed-type','Mixed','option',ARRAY['X']);" "SELECT catalog.register_attribute_definition('mixed-type','Mixed');" conflict
 # Committed permission revoke while another session is waiting on the same lock.
-role=$(psql_ci -c "SELECT role_id FROM iam.roles WHERE tenant_id='$tenant' AND role_key='master-writer'")
+role=$(psql_ci -c "SELECT role_id FROM iam.roles WHERE tenant_id='$tenant' AND role_key='typed-upgrader'")
 [[ -n "$role" ]]
 psql_ci >"$tmp/holder" 2>&1 <<SQL &
 SET application_name='typed_holder';
