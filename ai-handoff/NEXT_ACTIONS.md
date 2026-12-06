@@ -1,7 +1,7 @@
 # NEXT_ACTIONS — مراحل بعدی به ترتیب
 
 <!-- UPC_LATEST_CHECKPOINT -->
-> SECURITY-INDEPENDENCE-001: exact 0130/0131 sources on populated 0128 without pricing, new diagnostic CI UNVERIFIED. REVIEW-129 VERIFIED_BRANCH 86/86 retained; main 0128 unchanged. Next exact new run and independent job; E1 and pricing OPEN. No production.
+> SECURITY-INDEPENDENCE-001 pushed d4315a46, exact run 47625111641 (87 jobs), dedicated 146004713011 pending. UNVERIFIED. REVIEW-129 VERIFIED_BRANCH 86/86 retained; main 0128 unchanged. Next exact CI; E1 and pricing OPEN. No production.
 <!-- /UPC_LATEST_CHECKPOINT -->
 
 
@@ -1781,3 +1781,7 @@
 - Added db/prototypes/security_independence/rehearsal.sh and appended one independent disposable PostgreSQL CI job. The harness pins eight exact input blobs, requires ancestry and immutable historical migrations/tests, runs the existing 0128 committed upgrade, requires both pricing relations absent, adapts only one exact price-presence precondition in each ephemeral 0130/0131 upgrade script with reversible delta checks. It reuses original three real post-lock races, authorized controls, stale isolation checks, employee scope, IAM read-review tests and metadata/row comparisons. Additional pre/post relation inventory equality and absence of either price relation required. No historical source/tests weakened, no new migration ID or production state, no new business master; CI expected 87 jobs, NOT VERIFIED until exact run. This diagnostic deliberately skips 0129 only in its separate disposable job; normal 131-pair CI remains unchanged. It does not allocate/reorder IDs or authorize a PR/merge. Rollback: revert this unmerged harness/job only. First next: inspect exact run, especially module-security-independence; if green, prepare non-collision strategy with pricing still open. E1–E6 broader route analysis remains open. No legacy/server/production access.
 
 - Earlier batch registration hit the connector tool-call limit before ref update; verified original HEAD unchanged, then prepared this single atomic checkpoint. No duplicate tracked files or retry of prior CI.
+
+
+## SECURITY-INDEPENDENCE-001-PUSH — 2026-12-06
+- Exact candidate d4315a467da66a33ad26c5ad11085b9ebdf1d946, tree e4aae4dd22a25e16775c301f5a5583a337637473, remote HEAD and seven changed paths independently verified. Existing migration/test files untouched. Dedicated new source blob 8f514e84c55691e029870c39bc453170f6cc0dfb. Exact push run [47625111641](https://github.com/mohamadhajabbasi-dev/unified-platform-core/actions/runs/47625111641) observed 87 jobs: 11 SUCCESS, 12 in progress, 64 queued, zero failures at observation. Dedicated module-security-independence job 146004713011 queued; foundation 146004709734 running; prior quote/entitlement job 146004713014 queued. New diagnostic remains UNVERIFIED. Next independently verify exact complete run and dedicated log; if no pricing table and existing 0130/0131 assertions all pass, record technical independence only, then resolve numbering/architecture before PR. No new numbered migration, PR, merge, or legacy/production access. Docs-only checkpoint does not require rerunning CI.
