@@ -1,7 +1,7 @@
 # PROJECT_STATE — وضعیت واقعی پروژه
 
 <!-- UPC_LATEST_CHECKPOINT -->
-> Latest checkpoint: REVIEW-128 VERIFIED_BRANCH 86/86; REVIEW-129 failed 85/86 missing SQL alias; FIX-129A pushed 8d74bc2e, exact CI 47623146363 queued, UNVERIFIED. Next exact CI. Main 0128 unchanged. No production.
+> REVIEW-129 / FIX-129A VERIFIED_BRANCH (86/86, exact run 47623146363). ENTITLEMENT-PLAN-001: derived 888-row work queue and finite completion gates. Main 0128 unchanged; pricing convergence and E1 call graph OPEN. No production.
 <!-- /UPC_LATEST_CHECKPOINT -->
 
 
@@ -1807,3 +1807,8 @@ Next: REVIEW-029A — core dependency design for tenant business locations and s
 
 ## FIX-129A-PUSH — 2026-12-06
 - One-line alias correction exact code 8d74bc2e39fb5f4b5a3ff1cfae2e4b48b3fe6673 / tree e87f18ac86baef410a4cd647cb272aab4c7cd22e, remote HEAD and corrected SQL blob 6838efb708c754c200fc9d4ef8490043f87b3320 verified. Push CI 47623146363 QUEUED at observation, UNVERIFIED. Previous 85/86 failure remains recorded; no claim of full REVIEW-129 success. Next inspect exact CI and dedicated log before additional code; no main/production/legacy changes. Docs-only checkpoint.
+
+
+## ENTITLEMENT-PLAN-001 — 2026-12-06
+- Exact FIX-129A 8d74bc2e39fb5f4b5a3ff1cfae2e4b48b3fe6673/tree e87f18ac86baef410a4cd647cb272aab4c7cd22e run 47623146363 completed 86/86 SUCCESS; dedicated job 145998590512 and foundation 145998586352 read. Eight expired and unpaid operations denied; paid renewal restores scoped linked writes/replay; approval and role revocation deny; ten target audit rows, unchanged parents, rollback and prior guards verified. REVIEW-129 VERIFIED_BRANCH (prototype only), not VERIFIED_MAIN or DEPLOYED. Previous failure retained.
+- Compared main b01db616be2f8c954372ee5216c2fb7109c3ce42 to 3e8604a4250d515ebc2d74266c327cb1c9cef3f2: 21 ahead/0 behind, 31 changed paths, no open PR; parallel tariff d6fc6cdf9ea943759f979d4fdccb0ca6c9a1a4dd unchanged. Created docs/ENTITLEMENT_ACCESS_WORK_QUEUE.tsv (888 unique derived rows from exact CI inventory; counts validated 150/352/386/15/102, lexical 122/32) and docs/ENTITLEMENT_COMPLETION_PLAN_FA.md (finite E1–E6 gates and controlled integration). Static 0130/0131 bodies have no direct quote dependency, not yet tested on 0128 alone. No permanent commercial or entitlement decision, no changes to SQL, numbered migration, historical tests, main, legacy, server, or repository settings. No new CI expected for docs-only changes. Full transitive classification, policy and commercial convergence still OPEN; not claiming all docs or historical prose exhaustively reviewed. Rollback: revert documentation commit only. First next: E1 actual shared-guard call-graph groups; preserve previously verified fixtures; resolve pricing before merging 0129; evaluate collision-free independent security integration. Exact parent 3e8604a4250d515ebc2d74266c327cb1c9cef3f2; new checkpoint SHA resolved by GitHub commit/readback.
