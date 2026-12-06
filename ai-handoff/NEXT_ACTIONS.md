@@ -1,7 +1,7 @@
 # NEXT_ACTIONS — مراحل بعدی به ترتیب
 
 <!-- UPC_LATEST_CHECKPOINT -->
-> METADATA-ENTITLEMENT-001 VERIFIED_BRANCH 87/87 run 47628361991; METADATA-ENTITLEMENT-002 five additional writers authored, UNVERIFIED. Two shared-role writers deferred pending dependency policy. Next exact CI expansion step. Main 0128 unchanged; pricing and integration OPEN; no production.
+> METADATA-ENTITLEMENT-001 VERIFIED_BRANCH 87/87; METADATA-ENTITLEMENT-002 pushed 5afb5d53; exact CI 47631171317, dedicated 146023824976 pending (87 jobs). Five new writers UNVERIFIED. Two shared-role writers deferred. Next exact CI expansion step. Main 0128 unchanged; no production.
 <!-- /UPC_LATEST_CHECKPOINT -->
 
 
@@ -1812,3 +1812,7 @@
 - Expansion fixture commits a separate synthetic tenant D with expired paid term; first observes five actual operations admitted before candidate, then verifies committed patch has no row delta. Expected tests: 11 expired + 11 unpaid denials incl replay, no target row/audit/category outbox effects, paid update/create and replay, independent approval/role denial, foreign variant denial, six target audit additions and one category outbox addition, acceptance rollback and full populated row snapshot equality. Appended one step to existing independent job, no new job; 87 expected. These are authored assertions; exact CI result pending.
 - Deferred register_service_queue: shared upc_queue_executor also owns set_ticket_queue, which reads service_queues for existing ticket assignment; a blanket restrictive executor SELECT policy would alter existing support obligations. Deferred initialize_standard_prices: shared pricing executor owns seven routines; existing lock_prices call lacks same explicit post-lock gate pattern and price_lists also used by quote/checkout, so requires separate admission vs read path analysis. Both remain OPEN, not marked fixed. Do not blanket-gate role or all RLS. All direct runtime writes and other broader policy gates remain OPEN.
 - No changes to prior six candidate SQL/tests, accepted migrations or operational DBs. No tariff table, main merge, legacy or server access. Exact next: check new run and dedicated expanded step, fix demonstrated errors, then resolve two shared-owner cases and prepare collision-free integration; no claim of general paid access completion or COMMIT-time guarantee. Rollback: revert prototype expansion and workflow step only.
+
+
+## METADATA-ENTITLEMENT-002-PUSH — 2026-12-06
+- Exact candidate 5afb5d533dea88e8e3fda41e54f5c6fc11168010, tree adbe772efae8ddefb190302f240245cb70de1bc9, remote HEAD and ten changed paths independently verified. Exact push run [47631171317](https://github.com/mohamadhajabbasi-dev/unified-platform-core/actions/runs/47631171317) observed 87 jobs: 17 in progress and 70 queued, none completed or failed at observation. Dedicated module-security-independence 146023824976, foundation 146023822110 and quote/entitlement 146023824946 queued. Five-writer expansion remains UNVERIFIED; prior six-writer candidate remains VERIFIED_BRANCH on run 47628361991. Next verify exact complete job list and expansion log; fix demonstrated errors, then handle two shared-owner routines and integration policy. Docs-only checkpoint does not request another CI run. No main/production/legacy/server changes.
