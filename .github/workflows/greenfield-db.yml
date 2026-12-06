@@ -44,7 +44,7 @@ jobs:
           export LC_ALL=C
           for test in db/tests/*.sql; do
             case "$(basename "$test")" in
-              0131_metadata_entitlement.sql|0132_direct_master_entitlement.sql) continue ;; # Current paired tests run after their exact migrations below.
+              0131_metadata_entitlement.sql|0132_direct_master_entitlement.sql|0133_typed_catalog_attributes.sql) continue ;; # Current paired tests run after their exact migrations below.
               0078_price_outbox.sql|0079_inventory_outbox.sql|0082_price_list_outbox.sql|0083_price_tier_outbox.sql|0084_price_eligibility_outbox.sql|0085_catalog_outbox.sql|0086_category_outbox.sql) continue ;; # Historical exact contracts run separately at 0081, 0082, 0083, 0084, 0085 and 0086.
             esac
             echo "Testing $test"
@@ -205,6 +205,13 @@ jobs:
           set -euo pipefail
           docker exec -i "$PG_CONTAINER" psql -X -U postgres -d upc_greenfield_test -v ON_ERROR_STOP=1 < db/migrations/0132_direct_master_entitlement.sql
           docker exec -i "$PG_CONTAINER" psql -X -U postgres -d upc_greenfield_test -v ON_ERROR_STOP=1 < db/tests/0132_direct_master_entitlement.sql
+      - name: Apply 0133 and verify typed catalog and canonical barcode lookup
+        env:
+          PG_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          set -euo pipefail
+          docker exec -i "$PG_CONTAINER" psql -X -U postgres -d upc_greenfield_test -v ON_ERROR_STOP=1 < db/migrations/0133_typed_catalog_attributes.sql
+          docker exec -i "$PG_CONTAINER" psql -X -U postgres -d upc_greenfield_test -v ON_ERROR_STOP=1 < db/tests/0133_typed_catalog_attributes.sql
 
   return-upgrade:
     runs-on: ubuntu-latest
@@ -2235,3 +2242,9 @@ jobs:
         run: |
           bash -n db/tests/upgrade/0132_direct_master_entitlement.sh
           bash db/tests/upgrade/0132_direct_master_entitlement.sh
+      - name: Upgrade populated 0132 and verify typed catalog history and actual registration races
+        env:
+          PG_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          bash -n db/tests/upgrade/0133_typed_catalog_attributes.sh
+          bash db/tests/upgrade/0133_typed_catalog_attributes.sh
