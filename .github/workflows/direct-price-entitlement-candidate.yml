@@ -34,3 +34,5 @@ jobs:
           p < experiments/direct-price-entitlement/candidate.sql
           p -v mode=fixed < "$RUNNER_TEMP/price-gate-probe.sql"
           p < db/tests/0136_temporal_bulk_pricing.sql
+          bash -n experiments/direct-price-entitlement/lock-races.sh
+          bash experiments/direct-price-entitlement/lock-races.sh
