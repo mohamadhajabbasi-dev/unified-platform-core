@@ -35,9 +35,12 @@ cmds=(
  "INSERT INTO catalog.price_quantity_tiers(tenant_id,price_id,quantity_range,tier_amount) VALUES('$t','e1420000-0000-4000-8000-000000000005',int8range(2,10,'[)'),700000) RETURNING 'ADMITTED'"
 )
 names=(list_insert list_update entry_insert period_update tier_insert)
+mode="${1:-diagnostic}"
+[[ "$mode" == diagnostic || "$mode" == strict ]]
 admitted=0
 for i in "${!cmds[@]}"; do
  cmd="${cmds[$i]}"
+ echo "DIRECT_RACE_CASE index=$i operation=${names[$i]}"
  p >"$tmp/holder" 2>&1 <<SQL &
 SET application_name='price_gate_holder';
 BEGIN;
@@ -83,5 +86,6 @@ SQL
  facts >"$tmp/after"
  cmp "$tmp/prior" "$tmp/after"
 done
-echo "DIRECT_RACE_SUMMARY admitted_after_committed_revoke=$admitted/5 (diagnostic, not security acceptance)"
+echo "DIRECT_RACE_SUMMARY mode=$mode admitted_after_committed_revoke=$admitted/5"
+if [[ "$mode" == strict && "$admitted" != 0 ]]; then echo "FAIL post-lock permission gate"; exit 1; fi
 echo 'PASS five actual lock waits, positive retries, and unchanged prices/tier/list/outbox facts'

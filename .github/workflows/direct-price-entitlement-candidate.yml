@@ -36,3 +36,35 @@ jobs:
           p < db/tests/0136_temporal_bulk_pricing.sql
           bash -n experiments/direct-price-entitlement/lock-races.sh
           bash experiments/direct-price-entitlement/lock-races.sh
+
+  post-lock-pricing:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: upc_greenfield_test
+          POSTGRES_HOST_AUTH_METHOD: trust
+        options: >-
+          --health-cmd "pg_isready -U postgres -d upc_greenfield_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - run: python3 db/check_migrations.py
+      - name: Verify five direct revocation waits after narrow lock-first correction
+        env:
+          PG_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          set -euo pipefail
+          bash db/ci/apply_migrations.sh 0136_temporal_bulk_pricing.sql
+          p() { docker exec -i "$PG_CONTAINER" psql -X -U postgres -d upc_greenfield_test -v ON_ERROR_STOP=1 "$@"; }
+          p < experiments/direct-price-entitlement/candidate.sql
+          p < experiments/direct-price-entitlement/post-lock-candidate.sql
+          { awk '/^CREATE TEMP TABLE bulk_prior AS/{exit} {print}' db/tests/0136_temporal_bulk_pricing.sql; cat experiments/direct-price-entitlement/probe.sql; } > "$RUNNER_TEMP/price-gate-probe.sql"
+          p -v mode=fixed < "$RUNNER_TEMP/price-gate-probe.sql"
+          p < db/tests/0136_temporal_bulk_pricing.sql
+          bash -n experiments/direct-price-entitlement/lock-races.sh
+          bash experiments/direct-price-entitlement/lock-races.sh strict
