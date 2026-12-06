@@ -32,10 +32,10 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
       - name: Validate migration IDs and matching SQL tests
         run: python3 db/check_migrations.py
-      - name: Apply ordered greenfield migrations
+      - name: Apply exact 0130 historical baseline for existing acceptance contracts
         env:
           PG_CONTAINER: ${{ job.services.postgres.id }}
-        run: bash db/ci/apply_migrations.sh
+        run: bash db/ci/apply_migrations.sh 0130_tenant_role_review.sql
       - name: Run synthetic acceptance tests
         env:
           PG_CONTAINER: ${{ job.services.postgres.id }}
@@ -44,6 +44,7 @@ jobs:
           export LC_ALL=C
           for test in db/tests/*.sql; do
             case "$(basename "$test")" in
+              0131_metadata_entitlement.sql) continue ;; # New paired acceptance runs after historical 0130 suite and 0131 application below.
               0078_price_outbox.sql|0079_inventory_outbox.sql|0082_price_list_outbox.sql|0083_price_tier_outbox.sql|0084_price_eligibility_outbox.sql|0085_catalog_outbox.sql|0086_category_outbox.sql) continue ;; # Historical exact contracts run separately at 0081, 0082, 0083, 0084, 0085 and 0086.
             esac
             echo "Testing $test"
@@ -189,6 +190,14 @@ jobs:
         env:
           PG_CONTAINER: ${{ job.services.postgres.id }}
         run: bash db/tests/concurrency/catalog_details_outbox.sh
+
+      - name: Apply atomic 0131 and verify current metadata gates on populated Foundation schema
+        env:
+          PG_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          set -euo pipefail
+          docker exec -i "$PG_CONTAINER" psql -X -U postgres -d upc_greenfield_test -v ON_ERROR_STOP=1 < db/migrations/0131_metadata_entitlement.sql
+          docker exec -i "$PG_CONTAINER" psql -X -U postgres -d upc_greenfield_test -v ON_ERROR_STOP=1 < db/tests/0131_metadata_entitlement.sql
 
   return-upgrade:
     runs-on: ubuntu-latest
@@ -2207,3 +2216,9 @@ jobs:
         run: |
           bash -n db/tests/upgrade/module_security_integration.sh
           bash db/tests/upgrade/module_security_integration.sh
+      - name: Apply atomic metadata entitlement on committed 0130, verify functional acceptance and actual shared-writer lock races
+        env:
+          PG_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          bash -n db/tests/upgrade/0131_metadata_entitlement.sh
+          bash db/tests/upgrade/0131_metadata_entitlement.sh
