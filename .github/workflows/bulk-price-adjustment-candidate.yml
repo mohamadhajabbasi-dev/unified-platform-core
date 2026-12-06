@@ -1,0 +1,40 @@
+name: Synthetic bulk price adjustment candidate
+on:
+  push:
+    branches:
+      - feature/upc-bulk-price-adjustment-candidate
+    paths:
+      - 'docs/candidates/bulk_price_adjustment/**'
+      - '.github/workflows/bulk-price-adjustment-candidate.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  targeted:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: upc_greenfield_test
+          POSTGRES_HOST_AUTH_METHOD: trust
+        options: >-
+          --health-cmd "pg_isready -U postgres -d upc_greenfield_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - run: python3 db/check_migrations.py
+      - name: Apply exact verified 0134 baseline
+        env:
+          PG_CONTAINER: ${{ job.services.postgres.id }}
+        run: bash db/ci/apply_migrations.sh 0134_catalog_option_extension.sql
+      - name: Verify price candidate without reserving migration ID
+        env:
+          PG_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          set -euo pipefail
+          docker exec -i "$PG_CONTAINER" psql -X -U postgres -d upc_greenfield_test -v ON_ERROR_STOP=1 < docs/candidates/bulk_price_adjustment/adjust.sql
+          docker exec -i "$PG_CONTAINER" psql -X -U postgres -d upc_greenfield_test -v ON_ERROR_STOP=1 < docs/candidates/bulk_price_adjustment/acceptance.sql
