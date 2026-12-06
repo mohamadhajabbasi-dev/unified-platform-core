@@ -19,12 +19,12 @@ CREATE TEMP TABLE boundary_prior ON COMMIT DROP AS SELECT e.* FROM catalog.price
 GRANT SELECT ON boundary_prior TO upc_bulk_pair_b;
 SET SESSION AUTHORIZATION upc_bulk_pair_b;
 DO $test$
-DECLARE x record; ids uuid[]; first25 uuid[]; result jsonb; last_base uuid; at_time timestamptz:=transaction_timestamp()+interval '1 day'; before_rows jsonb; after_rows jsonb;
+DECLARE fixture_row record; ids uuid[]; first25 uuid[]; result jsonb; last_base uuid; at_time timestamptz:=transaction_timestamp()+interval '1 day'; before_rows jsonb; after_rows jsonb;
 BEGIN
- FOR x IN SELECT * FROM pg_temp.basis_boundary ORDER BY ordinal LOOP
-  PERFORM catalog.configure_price_basis_rule(x.variant_id,'discounted','original','percent',-15,10000);
-  PERFORM catalog.configure_price_basis_rule(x.variant_id,'colleague','original','fixed',-123000,10000);
-  PERFORM catalog.configure_price_basis_rule(x.variant_id,'wholesale','original','percent',-30,10000);
+ FOR fixture_row IN SELECT * FROM pg_temp.basis_boundary ORDER BY ordinal LOOP
+  PERFORM catalog.configure_price_basis_rule(fixture_row.variant_id,'discounted','original','percent',-15,10000);
+  PERFORM catalog.configure_price_basis_rule(fixture_row.variant_id,'colleague','original','fixed',-123000,10000);
+  PERFORM catalog.configure_price_basis_rule(fixture_row.variant_id,'wholesale','original','percent',-30,10000);
  END LOOP;
  SELECT array_agg(base_id ORDER BY ordinal),array_agg(base_id ORDER BY ordinal) FILTER(WHERE ordinal<=25) INTO ids,first25 FROM pg_temp.basis_boundary;
  SELECT base_id INTO last_base FROM pg_temp.basis_boundary WHERE ordinal=26;
