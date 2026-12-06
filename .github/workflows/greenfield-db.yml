@@ -2250,3 +2250,10 @@ jobs:
         run: |
           bash -n db/prototypes/metadata_entitlement/rehearsal.sh
           bash db/prototypes/metadata_entitlement/rehearsal.sh
+
+      - name: Verify five additional independent metadata writers and category outbox
+        env:
+          PG_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          bash -n db/prototypes/metadata_entitlement/expansion.sh
+          bash db/prototypes/metadata_entitlement/expansion.sh
