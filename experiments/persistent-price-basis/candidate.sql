@@ -1,0 +1,99 @@
+\set ON_ERROR_STOP on
+-- Unnumbered provisional rule metadata, never a second price master.
+BEGIN;
+SET LOCAL search_path=pg_catalog;
+DO $$ BEGIN
+ IF current_database()<>'upc_greenfield_test'
+ OR to_regclass('catalog.price_basis_rules') IS NOT NULL
+ OR to_regprocedure('catalog.adjust_price_batch(uuid[],text,numeric,text,numeric,timestamptz,jsonb,jsonb)') IS NULL
+ OR (SELECT count(*) FROM pg_policies WHERE policyname IN ('direct_price_paid_insert','direct_price_paid_update'))<>5
+ OR EXISTS(SELECT 1 FROM pg_roles WHERE rolname='upc_pricing_executor' AND (rolcanlogin OR rolsuper OR rolbypassrls OR pg_has_role('upc_runtime',oid,'MEMBER')))
+ THEN RAISE EXCEPTION 'Unexpected price basis predecessor'; END IF;
+END $$;
+CREATE TABLE catalog.price_basis_rules(
+ tenant_id uuid NOT NULL,
+ variant_id uuid NOT NULL,
+ target_list_id uuid NOT NULL,
+ basis_list_id uuid NOT NULL,
+ adjustment_kind text NOT NULL CHECK(adjustment_kind IN ('fixed','percent')),
+ delta numeric(20,4) NOT NULL CHECK(delta<>'NaN'::numeric),
+ rounding_quantum numeric(20,4) NOT NULL CHECK(rounding_quantum>0 AND rounding_quantum<>'NaN'::numeric),
+ PRIMARY KEY(tenant_id,variant_id,target_list_id),
+ FOREIGN KEY(tenant_id,variant_id) REFERENCES catalog.variants(tenant_id,variant_id),
+ FOREIGN KEY(tenant_id,target_list_id) REFERENCES catalog.price_lists(tenant_id,price_list_id),
+ FOREIGN KEY(tenant_id,basis_list_id) REFERENCES catalog.price_lists(tenant_id,price_list_id),
+ CHECK(target_list_id<>basis_list_id)
+);
+ALTER TABLE catalog.price_basis_rules ENABLE ROW LEVEL SECURITY;
+ALTER TABLE catalog.price_basis_rules FORCE ROW LEVEL SECURITY;
+CREATE POLICY price_basis_read ON catalog.price_basis_rules FOR SELECT TO upc_runtime,upc_pricing_executor
+ USING(tenant_id=iam.current_tenant_id() AND iam.has_permission('catalog.read') AND iam.has_permission('catalog.price.write') AND platform.module_enabled('catalog') AND platform.has_paid_entitlement('catalog'));
+CREATE POLICY price_basis_insert ON catalog.price_basis_rules FOR INSERT TO upc_pricing_executor
+ WITH CHECK(tenant_id=iam.current_tenant_id() AND iam.has_permission('catalog.read') AND iam.has_permission('catalog.price.write') AND platform.module_enabled('catalog') AND platform.has_paid_entitlement('catalog'));
+GRANT SELECT ON catalog.price_basis_rules TO upc_runtime,upc_pricing_executor;
+GRANT INSERT ON catalog.price_basis_rules TO upc_pricing_executor;
+CREATE TRIGGER price_basis_audit AFTER INSERT ON catalog.price_basis_rules
+ FOR EACH ROW EXECUTE FUNCTION ops.record_dossier_change();
+-- First, immutable configuration only. Replacement/override policy is deliberately not activated.
+CREATE FUNCTION catalog.configure_price_basis_rule(p_variant uuid,p_target text,p_basis text,p_kind text,p_delta numeric,p_quantum numeric) RETURNS uuid
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $fn$
+DECLARE t uuid:=iam.current_tenant_id(); target catalog.price_lists%ROWTYPE; basis catalog.price_lists%ROWTYPE; old catalog.price_basis_rules%ROWTYPE;
+ ceiling constant numeric:=9999999999999999.9999;
+BEGIN
+ IF t IS NULL OR NOT iam.has_permission('catalog.read') OR NOT iam.has_permission('catalog.price.write') OR NOT platform.module_enabled('catalog') OR NOT platform.has_paid_entitlement('catalog') THEN RAISE EXCEPTION 'Price rule access denied' USING ERRCODE='42501'; END IF;
+ IF current_setting('transaction_isolation')<>'read committed' THEN RAISE EXCEPTION 'READ COMMITTED required' USING ERRCODE='25000'; END IF;
+ IF p_variant IS NULL OR p_target IS NULL OR p_target NOT IN ('discounted','colleague','wholesale') OR p_basis IS DISTINCT FROM 'original'
+ OR p_kind IS NULL OR p_kind NOT IN ('fixed','percent') OR p_delta IS NULL OR abs(p_delta)>ceiling OR p_delta<>round(p_delta,4)
+ OR p_quantum IS NULL OR p_quantum<0.0001 OR p_quantum>ceiling OR p_quantum<>round(p_quantum,4)
+ THEN RAISE EXCEPTION 'Invalid bounded basis rule' USING ERRCODE='22023'; END IF;
+ PERFORM catalog.lock_prices(t);
+ IF t IS DISTINCT FROM iam.current_tenant_id() OR NOT iam.has_permission('catalog.read') OR NOT iam.has_permission('catalog.price.write') OR NOT platform.module_enabled('catalog') OR NOT platform.has_paid_entitlement('catalog') THEN RAISE EXCEPTION 'Price rule access denied after lock' USING ERRCODE='42501'; END IF;
+ IF NOT EXISTS(SELECT 1 FROM catalog.variants v JOIN catalog.products p USING(tenant_id,product_id) WHERE v.tenant_id=t AND v.variant_id=p_variant AND v.is_active AND p.is_active) THEN RAISE EXCEPTION 'Variant unavailable' USING ERRCODE='22023'; END IF;
+ SELECT * INTO target FROM catalog.price_lists WHERE tenant_id=t AND list_key=p_target AND is_active;
+ IF NOT FOUND THEN RAISE EXCEPTION 'Target list unavailable' USING ERRCODE='22023'; END IF;
+ SELECT * INTO basis FROM catalog.price_lists WHERE tenant_id=t AND list_key=p_basis AND is_active;
+ IF NOT FOUND OR basis.currency IS DISTINCT FROM target.currency THEN RAISE EXCEPTION 'Basis list unavailable or currency mismatch' USING ERRCODE='22023'; END IF;
+ SELECT * INTO old FROM catalog.price_basis_rules WHERE tenant_id=t AND variant_id=p_variant AND target_list_id=target.price_list_id;
+ IF FOUND THEN
+  IF (old.basis_list_id,old.adjustment_kind,old.delta,old.rounding_quantum) IS NOT DISTINCT FROM (basis.price_list_id,p_kind,p_delta,p_quantum) THEN RETURN target.price_list_id; END IF;
+  RAISE EXCEPTION 'Conflicting immutable rule; override not supported' USING ERRCODE='23505';
+ END IF;
+ INSERT INTO catalog.price_basis_rules VALUES(t,p_variant,target.price_list_id,basis.price_list_id,p_kind,p_delta,p_quantum);
+ RETURN target.price_list_id;
+END $fn$;
+ALTER FUNCTION catalog.configure_price_basis_rule(uuid,text,text,text,numeric,numeric) OWNER TO upc_pricing_executor;
+REVOKE ALL ON FUNCTION catalog.configure_price_basis_rule(uuid,text,text,text,numeric,numeric) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION catalog.configure_price_basis_rule(uuid,text,text,text,numeric,numeric) TO upc_runtime;
+-- Load persisted relationships under the SAME tenant pricing lock, then delegate
+-- all actual temporal price mutations to the existing canonical 0136 writer.
+CREATE FUNCTION catalog.adjust_configured_price_batch(p_expected_original_ids uuid[],p_kind text,p_delta numeric,p_currency text,p_quantum numeric,p_at timestamptz,p_tier_amounts jsonb DEFAULT NULL)
+RETURNS jsonb LANGUAGE plpgsql SECURITY INVOKER SET search_path=pg_catalog AS $fn$
+DECLARE t uuid:=iam.current_tenant_id(); base_id uuid; e record; r record; target_id uuid; expanded uuid[]:=p_expected_original_ids; rules jsonb:='{}'::jsonb;
+BEGIN
+ IF t IS NULL OR NOT iam.has_permission('catalog.read') OR NOT iam.has_permission('catalog.price.write') OR NOT platform.module_enabled('catalog') OR NOT platform.has_paid_entitlement('catalog') THEN RAISE EXCEPTION 'Price rule access denied' USING ERRCODE='42501'; END IF;
+ IF current_setting('transaction_isolation')<>'read committed' THEN RAISE EXCEPTION 'READ COMMITTED required' USING ERRCODE='25000'; END IF;
+ IF p_expected_original_ids IS NULL OR array_ndims(p_expected_original_ids) IS DISTINCT FROM 1 OR array_lower(p_expected_original_ids,1) IS DISTINCT FROM 1 OR cardinality(p_expected_original_ids) NOT BETWEEN 1 AND 100
+ OR cardinality(p_expected_original_ids)<>(SELECT count(DISTINCT id) FROM unnest(p_expected_original_ids) u(id))
+ THEN RAISE EXCEPTION 'Invalid expected original IDs' USING ERRCODE='22023'; END IF;
+ PERFORM pg_advisory_xact_lock(hashtextextended(jsonb_build_array('catalog-pricing',t)::text,0));
+ IF t IS DISTINCT FROM iam.current_tenant_id() OR NOT iam.has_permission('catalog.read') OR NOT iam.has_permission('catalog.price.write') OR NOT platform.module_enabled('catalog') OR NOT platform.has_paid_entitlement('catalog') THEN RAISE EXCEPTION 'Price rule access denied after lock' USING ERRCODE='42501'; END IF;
+ FOREACH base_id IN ARRAY p_expected_original_ids LOOP
+  SELECT pe.*,l.currency INTO e FROM catalog.price_entries pe JOIN catalog.price_lists l USING(tenant_id,price_list_id)
+   WHERE pe.tenant_id=t AND pe.price_id=base_id AND l.list_key='original' AND l.is_active;
+  IF NOT FOUND OR e.currency IS DISTINCT FROM p_currency THEN RAISE EXCEPTION 'Expected original unavailable' USING ERRCODE='22023'; END IF;
+  FOR r IN SELECT b.*,l.is_active,l.currency,l.list_key FROM catalog.price_basis_rules b JOIN catalog.price_lists l ON l.tenant_id=b.tenant_id AND l.price_list_id=b.target_list_id
+   WHERE b.tenant_id=t AND b.variant_id=e.variant_id ORDER BY b.target_list_id LOOP
+   IF r.basis_list_id IS DISTINCT FROM e.price_list_id OR r.rounding_quantum IS DISTINCT FROM p_quantum OR NOT r.is_active OR r.currency IS DISTINCT FROM p_currency OR r.list_key NOT IN ('discounted','colleague','wholesale')
+   THEN RAISE EXCEPTION 'Persisted rule inconsistent with request' USING ERRCODE='22023'; END IF;
+   SELECT pe.price_id INTO target_id FROM catalog.price_entries pe WHERE pe.tenant_id=t AND pe.variant_id=e.variant_id AND pe.price_list_id=r.target_list_id AND pe.valid_during=e.valid_during;
+   IF NOT FOUND THEN RAISE EXCEPTION 'Aligned target period required' USING ERRCODE='22023'; END IF;
+   IF target_id=ANY(expanded) OR cardinality(expanded)>=100 THEN RAISE EXCEPTION 'Duplicate or oversized expanded batch' USING ERRCODE='22023'; END IF;
+   expanded:=array_append(expanded,target_id);
+   rules:=rules||jsonb_build_object(target_id::text,jsonb_build_object('basis_price_id',base_id,'kind',r.adjustment_kind,'delta',r.delta));
+  END LOOP;
+ END LOOP;
+ RETURN catalog.adjust_price_batch(expanded,p_kind,p_delta,p_currency,p_quantum,p_at,NULLIF(rules,'{}'::jsonb),p_tier_amounts);
+END $fn$;
+REVOKE ALL ON FUNCTION catalog.adjust_configured_price_batch(uuid[],text,numeric,text,numeric,timestamptz,jsonb) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION catalog.adjust_configured_price_batch(uuid[],text,numeric,text,numeric,timestamptz,jsonb) TO upc_runtime;
+COMMIT;
