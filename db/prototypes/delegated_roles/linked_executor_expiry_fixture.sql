@@ -242,7 +242,7 @@ BEGIN
 END $paid$;
 RESET SESSION AUTHORIZATION;
 CREATE TEMP TABLE paid_facts AS SELECT * FROM link_facts;
-CREATE TEMP TABLE paid_audit AS SELECT to_jsonb(e) AS row FROM ops.audit_events WHERE entity_type IN ('catalog.variant_attribute_values','crm.customer_tag_links','content.article_revisions');
+CREATE TEMP TABLE paid_audit AS SELECT to_jsonb(e) AS row FROM ops.audit_events e WHERE entity_type IN ('catalog.variant_attribute_values','crm.customer_tag_links','content.article_revisions');
 SET SESSION AUTHORIZATION upc_paid_menu_admin;
 SELECT platform.record_module_decision('b0000000-0000-0000-0000-000000000003','content',false,NULL,'Synthetic independent approval disable');
 RESET SESSION AUTHORIZATION;
