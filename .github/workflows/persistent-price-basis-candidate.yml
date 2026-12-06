@@ -34,3 +34,8 @@ jobs:
           p < "$RUNNER_TEMP/persisted-basis.sql"
           p < db/tests/0137_direct_price_security.sql
           p < db/tests/0136_temporal_bulk_pricing.sql
+          # Run committed fixture last; earlier numbered historical suites retain rollback.
+          sed '$s/^ROLLBACK;$/COMMIT;/' "$RUNNER_TEMP/persisted-basis.sql" > "$RUNNER_TEMP/committed-basis.sql"
+          grep -q '^COMMIT;$' "$RUNNER_TEMP/committed-basis.sql"
+          p < "$RUNNER_TEMP/committed-basis.sql"
+          p < experiments/persistent-price-basis/reconnect.sql
