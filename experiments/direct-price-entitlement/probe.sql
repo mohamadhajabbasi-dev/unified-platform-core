@@ -14,7 +14,9 @@ CREATE TEMP VIEW price_gate_facts AS
 CREATE TEMP TABLE price_gate_prior AS SELECT * FROM price_gate_facts;
 -- Security invoker test-only function: each valid attempted statement rolls back
 -- in its own subtransaction, preserving facts even on the intentionally vulnerable baseline.
-CREATE FUNCTION pg_temp.probe_price_writes(p_paid boolean) RETURNS integer LANGUAGE plpgsql SECURITY INVOKER AS $$
+CREATE SCHEMA price_gate_probe;
+REVOKE ALL ON SCHEMA price_gate_probe FROM PUBLIC;
+CREATE FUNCTION price_gate_probe.probe_price_writes(p_paid boolean) RETURNS integer LANGUAGE plpgsql SECURITY INVOKER AS $$
 DECLARE t uuid:=iam.current_tenant_id(); v uuid:='e1410000-0000-4000-8000-000000000001';
  cmd text; n integer; allowed integer:=0; mode text:=current_setting('upc_test.price_gate_mode');
 BEGIN
@@ -46,10 +48,11 @@ BEGIN
  RETURN allowed;
 END $$;
 -- Invoke as mapped ordinary login; the probe does not elevate privileges.
-GRANT USAGE ON SCHEMA pg_temp TO upc_bulk_pair_a;
-GRANT EXECUTE ON FUNCTION pg_temp.probe_price_writes(boolean) TO upc_bulk_pair_a;
+REVOKE ALL ON FUNCTION price_gate_probe.probe_price_writes(boolean) FROM PUBLIC;
+GRANT USAGE ON SCHEMA price_gate_probe TO upc_bulk_pair_a;
+GRANT EXECUTE ON FUNCTION price_gate_probe.probe_price_writes(boolean) TO upc_bulk_pair_a;
 SET SESSION AUTHORIZATION upc_bulk_pair_a;
-SELECT pg_temp.probe_price_writes(false);
+SELECT price_gate_probe.probe_price_writes(false);
 RESET SESSION AUTHORIZATION;
 SET SESSION AUTHORIZATION upc_bulk_pair_admin;
 DO $$ DECLARE t uuid:='e1390000-0000-4000-8000-000000000001'; d date:=(statement_timestamp() AT TIME ZONE 'UTC')::date; s uuid; BEGIN
@@ -61,13 +64,13 @@ RESET SESSION AUTHORIZATION;
 SELECT i.invoice_id AS renewal_invoice FROM platform.subscription_invoices i JOIN platform.subscriptions s USING(tenant_id,subscription_id)
  WHERE s.tenant_id='e1390000-0000-4000-8000-000000000001' AND s.request_key='price-gate-renew' \gset
 SET SESSION AUTHORIZATION upc_bulk_pair_a;
-SELECT pg_temp.probe_price_writes(false);
+SELECT price_gate_probe.probe_price_writes(false);
 RESET SESSION AUTHORIZATION;
 SET SESSION AUTHORIZATION upc_bulk_pair_admin;
 SELECT platform.record_billing_payment('e1390000-0000-4000-8000-000000000001',:'renewal_invoice','synthetic','platform','price-gate-renew-paid',1000,'IRR',clock_timestamp());
 RESET SESSION AUTHORIZATION;
 SET SESSION AUTHORIZATION upc_bulk_pair_a;
-SELECT pg_temp.probe_price_writes(true);
+SELECT price_gate_probe.probe_price_writes(true);
 RESET SESSION AUTHORIZATION;
 DO $$ BEGIN
  IF EXISTS((SELECT * FROM price_gate_facts EXCEPT ALL SELECT * FROM price_gate_prior)
