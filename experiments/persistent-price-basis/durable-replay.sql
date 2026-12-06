@@ -26,6 +26,12 @@ BEGIN
   PERFORM count(*) FROM catalog.price_basis_batch_receipts;
   RAISE EXCEPTION 'FAIL runtime can read raw receipts';
  EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+ BEGIN
+  UPDATE catalog.price_entries SET valid_during=valid_during WHERE price_id=(expected->>base2::text)::uuid;
+  RAISE EXCEPTION 'FAIL new rule direct writer bypass';
+ EXCEPTION WHEN insufficient_privilege THEN
+  IF SQLERRM NOT LIKE '%Active price formula requires%' THEN RAISE; END IF;
+ END;
  SELECT jsonb_agg(to_jsonb(p) ORDER BY price_id) INTO after_rows FROM catalog.price_entries p;
  IF before_rows IS DISTINCT FROM after_rows THEN RAISE EXCEPTION 'FAIL replay changed prices'; END IF;
 END $test$;

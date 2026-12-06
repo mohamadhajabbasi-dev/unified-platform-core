@@ -5,6 +5,9 @@ DECLARE v uuid:='e1410000-0000-4000-8000-000000000002'; v2 uuid:='e1410000-0000-
  base uuid:='e1420000-0000-4000-8000-000000000002'; base2 uuid:='e1420000-0000-4000-8000-000000000006';
  at_time timestamptz:=transaction_timestamp()+interval '1 day'; result jsonb; replay jsonb; old_facts jsonb; after_facts jsonb; first_rule uuid; t uuid:=iam.current_tenant_id();
 BEGIN
+ INSERT INTO catalog.price_quantity_tiers(tenant_id,tier_id,price_id,quantity_range,tier_amount) VALUES
+ (t,'e1450000-0000-4000-8000-000000000001','e1420000-0000-4000-8000-000000000005',int8range(2,10,'[)'),790000),
+ (t,'e1450000-0000-4000-8000-000000000002','e1420000-0000-4000-8000-000000000005',int8range(10,NULL,'[)'),750000);
  first_rule:=catalog.configure_price_basis_rule(v,'discounted','original','percent',-15,10000);
  IF catalog.configure_price_basis_rule(v,'discounted','original','percent',-15,10000) IS DISTINCT FROM first_rule THEN RAISE EXCEPTION 'FAIL exact rule replay'; END IF;
  PERFORM catalog.configure_price_basis_rule(v,'colleague','original','fixed',-123000,10000);
@@ -22,9 +25,41 @@ BEGIN
   INSERT INTO catalog.price_basis_rules SELECT * FROM catalog.price_basis_rules LIMIT 1;
   RAISE EXCEPTION 'FAIL direct rule write';
  EXCEPTION WHEN insufficient_privilege THEN NULL; END;
- INSERT INTO catalog.price_quantity_tiers(tenant_id,tier_id,price_id,quantity_range,tier_amount) VALUES
- (t,'e1450000-0000-4000-8000-000000000001','e1420000-0000-4000-8000-000000000005',int8range(2,10,'[)'),790000),
- (t,'e1450000-0000-4000-8000-000000000002','e1420000-0000-4000-8000-000000000005',int8range(10,NULL,'[)'),750000);
+ BEGIN
+  UPDATE catalog.price_entries SET valid_during=tstzrange(lower(valid_during),at_time,'[)') WHERE price_id=base;
+  RAISE EXCEPTION 'FAIL configured original direct update';
+ EXCEPTION WHEN insufficient_privilege THEN
+  IF SQLERRM NOT LIKE '%Active price formula requires%' THEN RAISE; END IF;
+ END;
+ BEGIN
+  INSERT INTO catalog.price_entries(tenant_id,variant_id,price_list_id,amount,valid_during)
+   SELECT t,v,l.price_list_id,1000000,tstzrange(at_time,NULL,'[)') FROM catalog.price_lists l WHERE l.list_key='original';
+  RAISE EXCEPTION 'FAIL configured original direct insert';
+ EXCEPTION WHEN insufficient_privilege THEN
+  IF SQLERRM NOT LIKE '%Active price formula requires%' THEN RAISE; END IF;
+ END;
+ BEGIN
+  INSERT INTO catalog.price_quantity_tiers(tenant_id,price_id,quantity_range,tier_amount)
+   VALUES(t,'e1420000-0000-4000-8000-000000000005',int8range(100,200,'[)'),700000);
+  RAISE EXCEPTION 'FAIL configured tier direct insert';
+ EXCEPTION WHEN insufficient_privilege THEN
+  IF SQLERRM NOT LIKE '%Active price formula requires%' THEN RAISE; END IF;
+ END;
+ BEGIN
+  UPDATE catalog.price_lists SET is_active=false WHERE list_key='colleague';
+  RAISE EXCEPTION 'FAIL configured list deactivation';
+ EXCEPTION WHEN insufficient_privilege THEN
+  IF SQLERRM NOT LIKE '%Active price formula requires%' THEN RAISE; END IF;
+ END;
+ BEGIN
+  PERFORM catalog.adjust_price_batch(ARRAY[base],'percent',10,'IRR',10000,at_time);
+  RAISE EXCEPTION 'FAIL legacy batch bypass';
+ EXCEPTION WHEN insufficient_privilege THEN
+  IF SQLERRM NOT LIKE '%Active price formula requires%' THEN RAISE; END IF;
+ END;
+ -- Unrelated direct price writer remains available before its rule is added.
+ UPDATE catalog.price_entries SET valid_during=valid_during WHERE price_id=base2;
+ IF NOT FOUND THEN RAISE EXCEPTION 'FAIL unrelated direct writer'; END IF;
  SELECT jsonb_agg(to_jsonb(p) ORDER BY price_id) INTO old_facts FROM catalog.price_entries p;
  BEGIN
   PERFORM catalog.adjust_configured_price_batch('e1460000-0000-4000-8000-000000000001',ARRAY[base,base2],'percent',10,'IRR',10000,at_time);
@@ -62,5 +97,5 @@ DO $$ BEGIN
  EXCEPTION WHEN insufficient_privilege THEN NULL; END;
 END $$;
 RESET SESSION AUTHORIZATION;
-\echo PASS persisted original basis, automatic three dependent prices, explicit tiers, independent variant, thousand-toman rounding, conflict/invalid/atomic rejection, tenant gate, audit and exact replay
+\echo PASS persisted original basis, automatic three dependent prices, explicit tiers, independent variant, thousand-toman rounding, conflict/invalid/atomic rejection, tenant gate, audit and exact replay; guarded configured direct entry/list/tier and legacy batch denial with unrelated writer preserved
 ROLLBACK;

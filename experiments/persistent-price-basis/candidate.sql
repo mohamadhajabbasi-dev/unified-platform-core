@@ -169,4 +169,53 @@ END $fn$;
 ALTER FUNCTION catalog.adjust_configured_price_batch(uuid,uuid[],text,numeric,text,numeric,timestamptz,jsonb) OWNER TO upc_pricing_executor;
 REVOKE ALL ON FUNCTION catalog.adjust_configured_price_batch(uuid,uuid[],text,numeric,text,numeric,timestamptz,jsonb) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION catalog.adjust_configured_price_batch(uuid,uuid[],text,numeric,text,numeric,timestamptz,jsonb) TO upc_runtime;
+-- All tenant writer paths must use the configured batch for active rule
+-- references. The only exemption is the established isolated NOLOGIN executor,
+-- whose actual price DML is confined to the guarded canonical batch entrypoint.
+-- Existing four-price guards, lock trigger, RLS and ACL remain active.
+CREATE FUNCTION catalog.guard_configured_price_writer() RETURNS trigger
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path=pg_catalog AS $fn$
+DECLARE t uuid:=iam.current_tenant_id(); row_data jsonb; variant uuid; list_id uuid; price uuid; blocked boolean;
+BEGIN
+ -- Trusted maintenance without a tenant principal is outside tenant writer paths.
+ IF t IS NOT NULL THEN
+  IF current_setting('transaction_isolation')<>'read committed' THEN RAISE EXCEPTION 'READ COMMITTED required' USING ERRCODE='25000'; END IF;
+  PERFORM catalog.lock_prices(t);
+  IF t IS DISTINCT FROM iam.current_tenant_id() OR iam.has_permission('catalog.read') IS DISTINCT FROM true OR iam.has_permission('catalog.price.write') IS DISTINCT FROM true OR platform.module_enabled('catalog') IS DISTINCT FROM true OR platform.has_paid_entitlement('catalog') IS DISTINCT FROM true THEN RAISE EXCEPTION 'Price writer access denied after lock' USING ERRCODE='42501'; END IF;
+  IF TG_TABLE_NAME='price_lists' AND TG_OP='UPDATE' THEN
+   IF (OLD.tenant_id,OLD.price_list_id,OLD.list_key,OLD.currency,OLD.is_active) IS NOT DISTINCT FROM (NEW.tenant_id,NEW.price_list_id,NEW.list_key,NEW.currency,NEW.is_active) THEN RETURN NEW; END IF;
+  END IF;
+  FOREACH row_data IN ARRAY ARRAY[CASE WHEN TG_OP<>'INSERT' THEN to_jsonb(OLD) END,CASE WHEN TG_OP<>'DELETE' THEN to_jsonb(NEW) END] LOOP
+   IF row_data IS NULL THEN CONTINUE; END IF;
+   IF (row_data->>'tenant_id')::uuid IS DISTINCT FROM t THEN RAISE EXCEPTION 'Price writer tenant mismatch' USING ERRCODE='42501'; END IF;
+   variant:=NULL; list_id:=NULL;
+   IF TG_TABLE_NAME='price_entries' THEN
+    variant:=(row_data->>'variant_id')::uuid; list_id:=(row_data->>'price_list_id')::uuid;
+   ELSIF TG_TABLE_NAME='price_quantity_tiers' THEN
+    price:=(row_data->>'price_id')::uuid;
+    SELECT e.variant_id,e.price_list_id INTO variant,list_id FROM catalog.price_entries e WHERE e.tenant_id=t AND e.price_id=price;
+    IF NOT FOUND THEN RAISE EXCEPTION 'Price tier parent unavailable' USING ERRCODE='42501'; END IF;
+   ELSIF TG_TABLE_NAME='price_lists' THEN
+    list_id:=(row_data->>'price_list_id')::uuid;
+   ELSE RAISE EXCEPTION 'Unexpected configured price trigger relation';
+   END IF;
+   SELECT EXISTS(SELECT 1 FROM catalog.price_basis_rules b
+    WHERE b.tenant_id=t AND (variant IS NULL OR b.variant_id=variant)
+      AND list_id IN (b.basis_list_id,b.target_list_id) AND b.is_active
+      AND NOT EXISTS(SELECT 1 FROM catalog.price_basis_rules n WHERE n.tenant_id=b.tenant_id AND n.variant_id=b.variant_id AND n.target_list_id=b.target_list_id AND n.revision>b.revision))
+    INTO blocked;
+   IF blocked THEN RAISE EXCEPTION 'Active price formula requires configured batch writer' USING ERRCODE='42501'; END IF;
+  END LOOP;
+ END IF;
+ IF TG_OP='DELETE' THEN RETURN OLD; END IF;
+ RETURN NEW;
+END $fn$;
+ALTER FUNCTION catalog.guard_configured_price_writer() OWNER TO upc_pricing_executor;
+REVOKE ALL ON FUNCTION catalog.guard_configured_price_writer() FROM PUBLIC,upc_runtime;
+CREATE TRIGGER a_price_basis_entry_writer_guard BEFORE INSERT OR UPDATE OR DELETE ON catalog.price_entries
+ FOR EACH ROW WHEN (current_user<>'upc_pricing_executor'::name) EXECUTE FUNCTION catalog.guard_configured_price_writer();
+CREATE TRIGGER a_price_basis_tier_writer_guard BEFORE INSERT OR UPDATE OR DELETE ON catalog.price_quantity_tiers
+ FOR EACH ROW WHEN (current_user<>'upc_pricing_executor'::name) EXECUTE FUNCTION catalog.guard_configured_price_writer();
+CREATE TRIGGER a_price_basis_list_writer_guard BEFORE UPDATE OR DELETE ON catalog.price_lists
+ FOR EACH ROW WHEN (current_user<>'upc_pricing_executor'::name) EXECUTE FUNCTION catalog.guard_configured_price_writer();
 COMMIT;
