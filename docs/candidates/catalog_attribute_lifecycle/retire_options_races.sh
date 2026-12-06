@@ -109,3 +109,42 @@ RESET SESSION AUTHORIZATION;
 SQL
 [[ "$(state)" == '{X,Y,Z,Q,R}' && "$(audit)" == 7 ]]
 echo 'PASS actual retirement post-lock committed revoke and authorized retry'
+
+# Revocation while a *changed assignment* is blocked on the new definition lock.
+p <<SQL
+SET SESSION AUTHORIZATION upc_typed_upgrade_b;
+SELECT catalog.extend_attribute_options('retirement-race',ARRAY['X','Y','Z','Q','R'],ARRAY['X','Y','Z','Q','R','S']);
+RESET SESSION AUTHORIZATION;
+SQL
+assignment() { p -c "SELECT to_jsonb(x) FROM catalog.variant_attribute_values x WHERE tenant_id='$tenant' AND variant_id='$v2' AND attribute_id='$a'"; }
+assignment >"$tmp/assignment-before"
+p >"$tmp/holder" 2>&1 <<SQL &
+SET application_name='retirement_holder';
+BEGIN; SET LOCAL statement_timeout='40s';
+SELECT pg_advisory_xact_lock(hashtextextended(jsonb_build_array('catalog-attribute-definition','$tenant'::uuid,'retirement-race')::text,0));
+DELETE FROM iam.role_grants WHERE tenant_id='$tenant' AND role_id='$role' AND permission_key='catalog.write';
+SELECT pg_sleep(5);
+COMMIT;
+SQL
+first=$!; wait_holder
+p >"$tmp/waiter" 2>&1 <<SQL &
+\set VERBOSITY verbose
+SET application_name='retirement_waiter';
+SET SESSION AUTHORIZATION upc_typed_upgrade_b;
+SET statement_timeout='40s';
+SELECT catalog.set_variant_attribute_value('$v2','$a','S');
+SQL
+second=$!; wait_blocked
+wait "$first" || { cat "$tmp/holder"; exit 1; }
+if wait "$second"; then cat "$tmp/waiter"; echo 'FAIL assignment after revoked grant'; exit 1; fi
+grep -q '42501:' "$tmp/waiter"
+assignment >"$tmp/assignment-after"
+cmp "$tmp/assignment-before" "$tmp/assignment-after"
+p -c "INSERT INTO iam.role_grants(tenant_id,role_id,permission_key) VALUES('$tenant','$role','catalog.write')"
+p <<SQL
+SET SESSION AUTHORIZATION upc_typed_upgrade_b;
+SELECT catalog.set_variant_attribute_value('$v2','$a','S');
+RESET SESSION AUTHORIZATION;
+SQL
+[[ "$(p -c "SELECT value_text FROM catalog.variant_attribute_values WHERE tenant_id='$tenant' AND variant_id='$v2' AND attribute_id='$a'")" == S ]]
+echo 'PASS actual assignment definition-lock revoke, preserved old value and authorized retry'

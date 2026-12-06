@@ -81,4 +81,19 @@ END $$;
 DROP TRIGGER variant_attribute_typed_guard ON catalog.variant_attribute_values;
 CREATE TRIGGER variant_attribute_typed_guard BEFORE INSERT OR UPDATE OF tenant_id,variant_id,attribute_id,value_text ON catalog.variant_attribute_values
  FOR EACH ROW EXECUTE FUNCTION catalog.guard_typed_attribute_value();
+-- Selector reads the same definition, never offering a retired value. Existing RLS
+-- and catalog read permission remain authoritative; this is not a second options store.
+CREATE FUNCTION catalog.active_attribute_options(p_attribute uuid)
+RETURNS TABLE(option_value text,option_order bigint)
+LANGUAGE sql STABLE SECURITY INVOKER SET search_path=pg_catalog AS $$
+ SELECT x.val,x.ord
+ FROM catalog.attribute_definitions d
+ CROSS JOIN LATERAL unnest(d.allowed_options) WITH ORDINALITY AS x(val,ord)
+ WHERE d.tenant_id=iam.current_tenant_id() AND d.attribute_id=p_attribute
+ AND d.value_kind='option' AND iam.has_permission('catalog.read') AND platform.module_enabled('catalog')
+ AND NOT (x.val COLLATE "C"=ANY(d.retired_options))
+ ORDER BY x.ord
+$$;
+REVOKE ALL ON FUNCTION catalog.active_attribute_options(uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION catalog.active_attribute_options(uuid) TO upc_runtime;
 COMMIT;
