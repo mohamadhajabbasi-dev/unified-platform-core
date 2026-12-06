@@ -67,53 +67,7 @@ BEGIN
     OR jsonb_typeof(rule->'delta') IS DISTINCT FROM 'number' THEN
     RAISE EXCEPTION 'Invalid dependent rule fields' USING ERRCODE='22023';
    END IF;
-   IF (rule->>'basis_price_id') !~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}
-  IF raw_amount<0 OR raw_amount>ceiling THEN RAISE EXCEPTION 'Adjusted amount outside supported range' USING ERRCODE='22023'; END IF;
-  remainder:=mod(raw_amount,p_rounding_quantum);
-  desired:=raw_amount-remainder+CASE WHEN remainder*2>=p_rounding_quantum THEN p_rounding_quantum ELSE 0 END;
-  IF desired>ceiling OR desired=e.amount THEN RAISE EXCEPTION 'Overflow or unchanged amount' USING ERRCODE='22023'; END IF;
-  IF lower(e.valid_during)>=p_effective_at THEN RAISE EXCEPTION 'Stale or invalid effective boundary' USING ERRCODE='22023'; END IF;
-  IF upper(e.valid_during)=p_effective_at THEN
-   SELECT pe.price_id,pe.amount,pe.minimum_quantity INTO successor FROM catalog.price_entries pe
-   WHERE pe.tenant_id=t AND pe.variant_id=e.variant_id AND pe.price_list_id=e.price_list_id AND lower(pe.valid_during)=p_effective_at;
-   IF NOT FOUND OR successor.amount IS DISTINCT FROM desired OR successor.minimum_quantity IS DISTINCT FROM e.minimum_quantity
-    OR EXISTS(SELECT 1 FROM catalog.price_quantity_tiers q WHERE q.tenant_id=t AND q.price_id=successor.price_id) THEN
-    RAISE EXCEPTION 'Conflicting historical successor' USING ERRCODE='22023';
-   END IF;
-   next_id:=successor.price_id;
-   replay_count:=replay_count+1;
-  ELSE
-   IF NOT (e.valid_during @> p_effective_at) OR p_effective_at<transaction_timestamp() THEN
-    RAISE EXCEPTION 'Stale price or backdated change' USING ERRCODE='22023';
-   END IF;
-   next_id:=gen_random_uuid();
-   plan:=plan||jsonb_build_array(jsonb_build_object('old_id',old_id,'new_id',next_id,'variant_id',e.variant_id,
-      'price_list_id',e.price_list_id,'amount',desired,'minimum_quantity',e.minimum_quantity,'kind',e.list_key,'old_upper',upper(e.valid_during)));
-  END IF;
-  result:=result||jsonb_build_object(old_id::text,next_id);
- END LOOP;
- -- All-new or all desired-state replay; never accept a partially stale batch.
- IF replay_count=cardinality(p_expected_ids) THEN RETURN result; END IF;
- IF replay_count<>0 THEN RAISE EXCEPTION 'Mixed replay and new prices' USING ERRCODE='22023'; END IF;
- -- Close dependent discount periods before original periods, then insert originals before discounts.
- -- Existing exclusion and four-price guards reject unsupported schedules atomically.
- FOR x IN SELECT * FROM jsonb_to_recordset(plan) AS q(old_id uuid,new_id uuid,variant_id uuid,price_list_id uuid,
-   amount numeric,minimum_quantity bigint,kind text,old_upper timestamptz)
-   ORDER BY CASE kind WHEN 'discounted' THEN 0 ELSE 1 END,old_id LOOP
-  UPDATE catalog.price_entries SET valid_during=tstzrange(lower(valid_during),p_effective_at,'[)')
-  WHERE tenant_id=t AND price_id=x.old_id AND valid_during @> p_effective_at;
-  GET DIAGNOSTICS n=ROW_COUNT;
-  IF n<>1 THEN RAISE EXCEPTION 'Price period changed or denied' USING ERRCODE='42501'; END IF;
- END LOOP;
- FOR x IN SELECT * FROM jsonb_to_recordset(plan) AS q(old_id uuid,new_id uuid,variant_id uuid,price_list_id uuid,
-   amount numeric,minimum_quantity bigint,kind text,old_upper timestamptz)
-   ORDER BY CASE kind WHEN 'original' THEN 0 WHEN 'discounted' THEN 2 ELSE 1 END,old_id LOOP
-  INSERT INTO catalog.price_entries(tenant_id,price_id,variant_id,price_list_id,amount,minimum_quantity,valid_during)
-   VALUES(t,x.new_id,x.variant_id,x.price_list_id,x.amount,x.minimum_quantity,tstzrange(p_effective_at,x.old_upper,'[)'));
- END LOOP;
- RETURN result;
-END $fn$;
- THEN
+   IF (rule->>'basis_price_id') !~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN
     RAISE EXCEPTION 'Invalid original price ID' USING ERRCODE='22023';
    END IF;
    basis_id:=(rule->>'basis_price_id')::uuid;
