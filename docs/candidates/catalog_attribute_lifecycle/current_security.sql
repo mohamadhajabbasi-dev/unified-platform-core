@@ -35,12 +35,14 @@ BEGIN
  IF NOT EXISTS(SELECT 1 FROM pg_proc p WHERE p.oid='catalog.register_attribute_definition(text,text)'::regprocedure
     AND p.prosecdef AND p.provolatile='v' AND pg_get_userbyid(p.proowner)='upc_attribute_executor'
     AND p.proconfig=ARRAY['search_path=pg_catalog']::text[]
-    AND btrim(p.prosrc)= 'SELECT catalog.register_attribute_definition(p_key,p_name,''text'',ARRAY[]::text[])')
- OR NOT has_function_privilege('upc_runtime','catalog.register_attribute_definition(text,text)','EXECUTE')
+    AND btrim(p.prosrc,E' \n\r\t')= 'SELECT catalog.register_attribute_definition(p_key,p_name,''text'',ARRAY[]::text[])')
+ THEN RAISE EXCEPTION 'FAIL exact legacy wrapper source/owner/search_path'; END IF;
+ IF NOT has_function_privilege('upc_runtime','catalog.register_attribute_definition(text,text)','EXECUTE')
  OR EXISTS(SELECT 1 FROM pg_proc p CROSS JOIN LATERAL aclexplode(COALESCE(p.proacl,acldefault('f',p.proowner))) e
    WHERE p.oid IN ('catalog.register_attribute_definition(text,text)'::regprocedure,'catalog.register_attribute_definition(text,text,text,text[])'::regprocedure,'catalog.variant_label_data(uuid)'::regprocedure)
    AND e.grantee=0 AND e.privilege_type='EXECUTE')
- OR NOT EXISTS(SELECT 1 FROM pg_proc p WHERE p.oid='catalog.variant_label_data(uuid)'::regprocedure AND NOT p.prosecdef AND p.provolatile='s' AND p.proconfig=ARRAY['search_path=pg_catalog']::text[])
+ THEN RAISE EXCEPTION 'FAIL wrapper/label execute ACL'; END IF;
+ IF NOT EXISTS(SELECT 1 FROM pg_proc p WHERE p.oid='catalog.variant_label_data(uuid)'::regprocedure AND NOT p.prosecdef AND p.provolatile='s' AND p.proconfig=ARRAY['search_path=pg_catalog']::text[])
  THEN RAISE EXCEPTION 'FAIL current attribute wrapper/label security boundary'; END IF;
  IF (SELECT count(*) FROM pg_policies WHERE policyname IN ('candidate_metadata_paid','candidate_metadata_expanded_paid','candidate_shared_metadata_insert_paid'))<>13
  OR EXISTS(SELECT 1 FROM pg_proc p CROSS JOIN LATERAL aclexplode(COALESCE(p.proacl,acldefault('f',p.proowner))) e
