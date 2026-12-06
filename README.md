@@ -1,7 +1,7 @@
 # Unified Platform Core — پلتفرم واحد چندمستاجری
 
 <!-- UPC_LATEST_CHECKPOINT -->
-> Latest verified: 0134 VERIFIED_MAIN — exact main 86/86 SUCCESS (47661155656), 134 pairs. 0135 retirement candidate on separate branch, integrated CI UNVERIFIED. 23/27/7 unchanged. No production.
+> Latest verified: 0135 VERIFIED_MAIN — exact main 86/86 SUCCESS (47667401746), 135 pairs. 0136 temporal pricing candidate, integrated CI UNVERIFIED. 23/27/7 unchanged. No production.
 <!-- /UPC_LATEST_CHECKPOINT -->
 
 
@@ -690,3 +690,8 @@ Coverage: 23 VERIFIED PROTOTYPE / 27 PARTIAL / 7 NOT IMPLEMENTED (57, delta 0/0/
 
 ## VERIFY-0134-MAIN / BUILD-0135-RETIREMENT — 2026-12-06
 0134 VERIFIED_MAIN, exact main fb2f80fa7f6f2b6e682c3393a98789beb450c425, CI 47661155656 SUCCESS 86/86. 0135 candidate forward-ported in 070f438e312ce45b61187ae4138a474ba65332c8. Remote tree b1748c60ca917d456f4b36befc0fdb9743c7caf2 verified 135 contiguous unique numeric migration/test pairs (historical 0028 suffix difference is allowed by guard). Existing catalog.attribute_definitions gains subordinate retired_options array and shape/append-only guards; same canonical writer/lock/audit and active selector; no new relation. Six actual races and populated upgrade included, isolated 20 PASS, integrated CI not yet verified. Irreversible retirement is provisional, not approved final product policy. 23/27/7 unchanged. No production/legacy access. Branch creation showed no exact push run at observation; this checkpoint also touches workflow comment only to trigger independent CI without changing workflow semantics. Next inspect exact push run on this branch, all 86 jobs and guard, then policy gate and independent PR CI. No merge before valid gates.
+
+
+## VERIFY-0135-MAIN / BUILD-0136-TEMPORAL-PRICING — 2026-12-06
+- Exact Main 2154d97e784fcf9fb00e19ffd4c2965c382de975 tree 00738d00d3932f0bb02f39177c40b35feae35e55 matches tested branch; PR #90, branch 47664420795, PR 47665983075, Main 47667401746 all terminal SUCCESS 86/86 each. 135 contiguous migration/test pairs. Main module-security-integration 146138432027 verified populated upgrade, historical label/values and all six retirement races. 0135 VERIFIED_MAIN; retirement provisional irreversible technical contract, no final policy.
+- Exact combined candidate 30779bf81ea624ab0da9e0393aa4d68a7b840766 run 47667863493 SUCCESS 3/3 including combined wholesale tier checkout 146139867491: exact prior rows/relations, public/private quotes, stale rejection without effects, new tier snapshot, historical order/reservation/replay. Forward integrated single 0136 migration from tested generalized eight-argument function and two invoker wrappers (six/seven), explicit ACLs, only one writer. No new relation, automatic persistent formula, final pricing policy or production access. Paired three acceptance suites, populated combined upgrade and four actual races; only paths/bootstrap adapted. Added two jobs (expected 88); exact integrated branch/PR/Main CI required. 0136 UNVERIFIED. Existing historic numbered inputs unchanged. Coverage 23/27/7 unchanged. Remaining persistent policy, stacking/VIP/channel decisions, direct-write gates and actual dependent/tier races not yet closed.
