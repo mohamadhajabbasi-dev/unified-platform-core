@@ -11,10 +11,10 @@ BEGIN
  x:=catalog.set_variant_attribute_value(v,a,'Black');
  SELECT to_jsonb(t) INTO STRICT oldrow FROM catalog.variant_attribute_values t WHERE assignment_id=x;
  SELECT to_jsonb(t) INTO STRICT oldlabel FROM catalog.variant_label_data(v) t;
- IF catalog.retire_attribute_option('retirement-color','Black') IS DISTINCT FROM a
- OR catalog.retire_attribute_option('retirement-color','Black') IS DISTINCT FROM a THEN RAISE EXCEPTION 'FAIL retire/replay'; END IF;
- IF catalog.set_variant_attribute_value(v,a,'Black') IS DISTINCT FROM x
- OR oldrow IS DISTINCT FROM (SELECT to_jsonb(t) FROM catalog.variant_attribute_values t WHERE assignment_id=x)
+ IF catalog.retire_attribute_option('retirement-color','Black') IS DISTINCT FROM a THEN RAISE EXCEPTION 'FAIL retire'; END IF;
+ IF catalog.retire_attribute_option('retirement-color','Black') IS DISTINCT FROM a THEN RAISE EXCEPTION 'FAIL retirement replay'; END IF;
+ IF catalog.set_variant_attribute_value(v,a,'Black') IS DISTINCT FROM x THEN RAISE EXCEPTION 'FAIL historical replay ID'; END IF;
+ IF oldrow IS DISTINCT FROM (SELECT to_jsonb(t) FROM catalog.variant_attribute_values t WHERE assignment_id=x)
  OR oldlabel IS DISTINCT FROM (SELECT to_jsonb(t) FROM catalog.variant_label_data(v) t) THEN RAISE EXCEPTION 'FAIL historical assignment or label'; END IF;
  BEGIN PERFORM catalog.set_variant_attribute_value(v2,a,'Black'); RAISE EXCEPTION 'FAIL retired new assignment'; EXCEPTION WHEN invalid_parameter_value THEN NULL; END;
  IF catalog.set_variant_attribute_value(v,a,'White') IS DISTINCT FROM x THEN RAISE EXCEPTION 'FAIL active replacement'; END IF;
@@ -22,8 +22,8 @@ BEGIN
  BEGIN PERFORM catalog.retire_attribute_option('retirement-color','Missing'); RAISE EXCEPTION 'FAIL unknown retirement'; EXCEPTION WHEN invalid_parameter_value THEN NULL; END;
  BEGIN PERFORM catalog.retire_attribute_option('old-color','Black'); RAISE EXCEPTION 'FAIL text retirement'; EXCEPTION WHEN foreign_key_violation THEN NULL; END;
  BEGIN UPDATE catalog.attribute_definitions SET retired_options=ARRAY[]::text[] WHERE attribute_id=a; RAISE EXCEPTION 'FAIL direct edit'; EXCEPTION WHEN insufficient_privilege THEN NULL; END;
- IF catalog.extend_attribute_options('retirement-color',ARRAY['Black','White'],ARRAY['Black','White','Blue']) IS DISTINCT FROM a
- OR NOT EXISTS(SELECT 1 FROM catalog.attribute_definitions WHERE attribute_id=a AND retired_options=ARRAY['Black'] AND allowed_options=ARRAY['Black','White','Blue']) THEN RAISE EXCEPTION 'FAIL extension compatibility'; END IF;
+ IF catalog.extend_attribute_options('retirement-color',ARRAY['Black','White'],ARRAY['Black','White','Blue']) IS DISTINCT FROM a THEN RAISE EXCEPTION 'FAIL extension return ID'; END IF;
+ IF NOT EXISTS(SELECT 1 FROM catalog.attribute_definitions WHERE attribute_id=a AND retired_options=ARRAY['Black'] AND allowed_options=ARRAY['Black','White','Blue']) THEN RAISE EXCEPTION 'FAIL extension compatibility'; END IF;
  PERFORM catalog.set_variant_attribute_value(v2,a,'Blue');
 END $$;
 RESET SESSION AUTHORIZATION;

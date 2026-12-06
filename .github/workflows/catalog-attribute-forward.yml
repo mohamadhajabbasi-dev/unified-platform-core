@@ -53,5 +53,12 @@ jobs:
         env:
           PG_CONTAINER: ${{ job.services.postgres.id }}
         run: |
-          docker exec -i "$PG_CONTAINER" psql -X -U postgres -d upc_greenfield_test -v ON_ERROR_STOP=1 < docs/candidates/catalog_attribute_lifecycle/retire_options.sql
+          bash -n docs/candidates/catalog_attribute_lifecycle/retire_options_upgrade.sh
+          bash docs/candidates/catalog_attribute_lifecycle/retire_options_upgrade.sh
           docker exec -i "$PG_CONTAINER" psql -X -U postgres -d upc_greenfield_test -v ON_ERROR_STOP=1 < docs/candidates/catalog_attribute_lifecycle/retire_options_acceptance.sql
+      - name: Actual retirement and assignment lock races
+        env:
+          PG_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          bash -n docs/candidates/catalog_attribute_lifecycle/retire_options_races.sh
+          bash docs/candidates/catalog_attribute_lifecycle/retire_options_races.sh
