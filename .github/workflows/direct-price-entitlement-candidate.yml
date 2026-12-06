@@ -68,3 +68,30 @@ jobs:
           p < db/tests/0136_temporal_bulk_pricing.sql
           bash -n experiments/direct-price-entitlement/lock-races.sh
           bash experiments/direct-price-entitlement/lock-races.sh strict
+
+  populated-price-security:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: upc_greenfield_test
+          POSTGRES_HOST_AUTH_METHOD: trust
+        options: >-
+          --health-cmd "pg_isready -U postgres -d upc_greenfield_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - run: python3 db/check_migrations.py
+      - name: Rehearse security upgrade after existing populated 0136 checkout
+        env:
+          PG_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          set -euo pipefail
+          bash db/ci/apply_migrations.sh 0135_catalog_option_retirement.sql
+          bash db/tests/upgrade/0136_temporal_bulk_pricing.sh
+          bash -n experiments/direct-price-entitlement/populated-upgrade.sh
+          bash experiments/direct-price-entitlement/populated-upgrade.sh
