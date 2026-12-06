@@ -72,6 +72,10 @@ BEGIN
  IF label_row.sku<>'label-test' OR label_row.barcodes<>ARRAY['00123']::text[]
  OR jsonb_array_length(label_row.attributes)<>5 OR NOT label_row.attributes @> '[{"key":"color","kind":"option","value":"White"}]'::jsonb
  OR EXISTS(SELECT 1 FROM catalog.variant_label_data(foreign_v)) THEN RAISE EXCEPTION 'FAIL derived label or tenant isolation'; END IF;
+ IF to_jsonb(label_row) IS DISTINCT FROM (SELECT to_jsonb(l) FROM catalog.variant_label_by_barcode('00123') l)
+ OR EXISTS(SELECT 1 FROM catalog.variant_label_by_barcode('123'))
+ OR EXISTS(SELECT 1 FROM catalog.variant_label_by_barcode(NULL))
+ OR EXISTS(SELECT 1 FROM catalog.variant_label_by_barcode('missing')) THEN RAISE EXCEPTION 'FAIL exact barcode scan projection'; END IF;
 END $$;
 RESET SESSION AUTHORIZATION;
 SET SESSION AUTHORIZATION upc_master_write_a;
@@ -80,9 +84,34 @@ DO $$ BEGIN
  BEGIN PERFORM catalog.register_attribute_definition('denied','Denied','option',ARRAY['X']); RAISE EXCEPTION 'FAIL expired typed registration'; EXCEPTION WHEN insufficient_privilege THEN NULL; END;
  BEGIN PERFORM catalog.register_attribute_definition('denied','Denied'); RAISE EXCEPTION 'FAIL expired legacy registration'; EXCEPTION WHEN insufficient_privilege THEN NULL; END;
  IF EXISTS(SELECT 1 FROM catalog.variant_label_data('d1330000-0000-4000-8000-000000000002')) THEN RAISE EXCEPTION 'FAIL expired foreign label'; END IF;
+ IF EXISTS(SELECT 1 FROM catalog.variant_label_by_barcode('00123')) THEN RAISE EXCEPTION 'FAIL foreign barcode scan'; END IF;
 END $$;
 RESET SESSION AUTHORIZATION;
-DO $$ BEGIN
+SET SESSION AUTHORIZATION upc_master_write_admin;
+DO $renew$
+DECLARE t uuid:='d1320000-0000-4000-8000-000000000001'; d date:=(statement_timestamp() AT TIME ZONE 'UTC')::date; s uuid; i uuid;
+BEGIN
+ s:=platform.create_subscription(t,'typed-scan-renew',d,d+30,'Synthetic scan renewal',1000,'IRR');
+ PERFORM platform.specify_purchased_module(t,s,'catalog');
+ i:=platform.issue_subscription_invoice(t,s,d+7);
+ PERFORM platform.record_billing_payment(t,i,'synthetic','platform','typed-scan-renew-paid',1000,'IRR',clock_timestamp());
+END $renew$;
+RESET SESSION AUTHORIZATION;
+SET SESSION AUTHORIZATION upc_master_write_a;
+DO $ DECLARE l record; BEGIN
+ IF NOT platform.has_paid_entitlement('catalog') THEN RAISE EXCEPTION 'FAIL scan renewal'; END IF;
+ PERFORM catalog.register_variant_barcode('d1330000-0000-4000-8000-000000000001','00123');
+ SELECT * INTO STRICT l FROM catalog.variant_label_by_barcode('00123');
+ IF l.variant_id<>'d1330000-0000-4000-8000-000000000001'::uuid OR jsonb_array_length(l.attributes)<>0 THEN RAISE EXCEPTION 'FAIL independent tenant same barcode'; END IF;
+END $;
+RESET SESSION AUTHORIZATION;
+SET SESSION AUTHORIZATION upc_master_write_b;
+DO $ DECLARE l record; BEGIN
+ SELECT * INTO STRICT l FROM catalog.variant_label_by_barcode('00123');
+ IF l.variant_id<>'d1330000-0000-4000-8000-000000000002'::uuid OR jsonb_array_length(l.attributes)<>5 THEN RAISE EXCEPTION 'FAIL B scan after A reuse'; END IF;
+END $;
+RESET SESSION AUTHORIZATION;
+DO $ BEGIN
  IF (SELECT count(*) FROM catalog.attribute_definitions WHERE tenant_id='d1320000-0000-4000-8000-000000000002')<>5
  OR (SELECT count(*) FROM catalog.variant_attribute_values WHERE tenant_id='d1320000-0000-4000-8000-000000000002')<>5
  OR (SELECT count(*) FROM ops.audit_events WHERE tenant_id='d1320000-0000-4000-8000-000000000002' AND entity_type IN ('catalog.attribute_definitions','catalog.variant_attribute_values'))<>11
@@ -90,4 +119,4 @@ DO $$ BEGIN
  THEN RAISE EXCEPTION 'FAIL canonical rows/audit/ACL'; END IF;
 END $$;
 ROLLBACK;
-\echo PASS typed attributes, exact replay, option validation, derived label and tenant boundaries
+\echo PASS typed attributes, exact replay, option validation, derived label, exact barcode scan and tenant boundaries
