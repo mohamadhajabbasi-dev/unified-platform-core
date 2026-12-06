@@ -9,7 +9,7 @@ psql_ci() { docker exec -i "$PG_CONTAINER" psql -X -qAt -U postgres -d upc_green
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 [[ "$(git hash-object db/migrations/0132_direct_master_entitlement.sql)" == a7329df4f439ee00d620ec40b477520bb8f5b764 ]]
-[[ "$(git hash-object db/tests/0132_direct_master_entitlement.sql)" == 1639b7875e7dead7abc2af03852f409f190422cd ]]
+[[ "$(git hash-object db/tests/0132_direct_master_entitlement.sql)" == 197423a0132fb202c7e13c0af51fa80220741b8b ]]
 snapshot() {
  psql_ci <<'SQL'
 SELECT format('SELECT %L,COALESCE(jsonb_agg(to_jsonb(t) ORDER BY to_jsonb(t)::text),''[]''::jsonb) FROM %I.%I t;',schemaname||'.'||tablename,schemaname,tablename)

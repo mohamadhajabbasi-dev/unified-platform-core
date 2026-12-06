@@ -30,7 +30,7 @@ BEGIN
    PERFORM platform.record_module_decision(t,m,true,NULL,'Synthetic approval');
   END LOOP;
   i:=platform.issue_subscription_invoice(t,s,d+7);
-  PERFORM platform.record_billing_payment(t,i,'synthetic','platform','master-write-initial-paid',1000,'IRR',clock_timestamp());
+  PERFORM platform.record_billing_payment(t,i,'synthetic','platform','master-write-initial-paid-'||t::text,1000,'IRR',clock_timestamp());
  END LOOP;
 END $seed$;
 RESET SESSION AUTHORIZATION;
