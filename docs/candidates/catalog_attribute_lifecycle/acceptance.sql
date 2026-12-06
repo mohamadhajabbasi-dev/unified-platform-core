@@ -98,20 +98,20 @@ BEGIN
 END $renew$;
 RESET SESSION AUTHORIZATION;
 SET SESSION AUTHORIZATION upc_master_write_a;
-DO $ DECLARE l record; BEGIN
+DO $$ DECLARE l record; BEGIN
  IF NOT platform.has_paid_entitlement('catalog') THEN RAISE EXCEPTION 'FAIL scan renewal'; END IF;
  PERFORM catalog.register_variant_barcode('d1330000-0000-4000-8000-000000000001','00123');
  SELECT * INTO STRICT l FROM catalog.variant_label_by_barcode('00123');
  IF l.variant_id<>'d1330000-0000-4000-8000-000000000001'::uuid OR jsonb_array_length(l.attributes)<>0 THEN RAISE EXCEPTION 'FAIL independent tenant same barcode'; END IF;
-END $;
+END $$;
 RESET SESSION AUTHORIZATION;
 SET SESSION AUTHORIZATION upc_master_write_b;
-DO $ DECLARE l record; BEGIN
+DO $$ DECLARE l record; BEGIN
  SELECT * INTO STRICT l FROM catalog.variant_label_by_barcode('00123');
  IF l.variant_id<>'d1330000-0000-4000-8000-000000000002'::uuid OR jsonb_array_length(l.attributes)<>5 THEN RAISE EXCEPTION 'FAIL B scan after A reuse'; END IF;
-END $;
+END $$;
 RESET SESSION AUTHORIZATION;
-DO $ BEGIN
+DO $$ BEGIN
  IF (SELECT count(*) FROM catalog.attribute_definitions WHERE tenant_id='d1320000-0000-4000-8000-000000000002')<>5
  OR (SELECT count(*) FROM catalog.variant_attribute_values WHERE tenant_id='d1320000-0000-4000-8000-000000000002')<>5
  OR (SELECT count(*) FROM ops.audit_events WHERE tenant_id='d1320000-0000-4000-8000-000000000002' AND entity_type IN ('catalog.attribute_definitions','catalog.variant_attribute_values'))<>11

@@ -8,3 +8,5 @@ Run 47650307034 failed the newly added composite wrapper boundary assertion befo
 
 ## Exact barcode scan extension — 2026-12-06
 Added read-only exact barcode lookup delegating to canonical label projection, preserves original RLS and tenant-specific barcode uniqueness; no new master or storage. Leading zeros, unknown/null barcode, foreign-only barcode, renewal, and same code in independent paid tenants tested by new acceptance assertions. No barcode normalization or print policy invented. New exact targeted CI mandatory; earlier 47650437245 remains evidence for prior typed package, not this extension. No numbered allocation until 0132 main gate.
+
+Run 47651185703 failed on malformed single-dollar SQL delimiters introduced by JS replacement semantics during assembly. Corrected delimiters in new function and acceptance only, no business semantics change. Re-run exact isolated CI.

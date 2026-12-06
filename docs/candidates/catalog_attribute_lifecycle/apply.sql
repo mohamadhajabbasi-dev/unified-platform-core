@@ -108,12 +108,12 @@ GRANT EXECUTE ON FUNCTION catalog.variant_label_data(uuid) TO upc_runtime;
 -- No alternate product master, no implicit price, no cross-tenant search.
 CREATE FUNCTION catalog.variant_label_by_barcode(p_code text)
 RETURNS TABLE(product_id uuid,variant_id uuid,product_name text,variant_name text,sku text,product_active boolean,variant_active boolean,barcodes text[],attributes jsonb)
-LANGUAGE sql STABLE SECURITY INVOKER SET search_path=pg_catalog AS $
+LANGUAGE sql STABLE SECURITY INVOKER SET search_path=pg_catalog AS $$
  SELECT l.*
  FROM catalog.variant_barcodes b
  CROSS JOIN LATERAL catalog.variant_label_data(b.variant_id) l
  WHERE b.tenant_id=iam.current_tenant_id() AND b.barcode_code COLLATE "C"=p_code COLLATE "C"
-$;
+$$;
 REVOKE ALL ON FUNCTION catalog.variant_label_by_barcode(text) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION catalog.variant_label_by_barcode(text) TO upc_runtime;
 COMMIT;
