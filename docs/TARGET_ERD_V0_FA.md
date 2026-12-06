@@ -102,3 +102,6 @@ erDiagram
 
 ## الحاقیه قیمت D-017 — چهار حالت اصلی
 لیست‌های تجاری `original`, `discounted`, `colleague`, `wholesale` از **همان** `catalog.price_lists` استفاده می‌کنند و مبالغ با اعتبار زمانی در `catalog.price_entries` نگهداری می‌شوند. در `0014` برای قواعد مقدار خرید `price_quantity_tiers` نوشته شده ولی CI آن تأیید نشده است. هیچ چهارستون قیمتِ تکراری به `catalog.products` اضافه نکن. محدودیت تخفیف، تشخیص مشتری همکار و عمده، و حفاظت از قیمت خصوصی هنوز نیازمند کد اجرایی و تست هستند. مرجع: [FOUR_PRODUCT_PRICE_TYPES_FA.md](FOUR_PRODUCT_PRICE_TYPES_FA.md).
+
+## 0131/0132 (2026-12-06)
+0131 exact Main CI 47646803104 passed 86/86; no permanent relation added. 0132 candidate adds six scoped direct runtime INSERT/UPDATE policies on existing product, warehouse and article relations; no ERD entity or FK change. 0132 runtime unverified; see ai-handoff.
