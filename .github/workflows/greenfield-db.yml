@@ -1,3 +1,4 @@
+# CI-GATE-0135: trigger exact integration CI after branch creation; workflow semantics unchanged.
 # CI-GATE-092: retrigger independent main verification of 0118; workflow semantics unchanged.
 # CI-GATE-088: retrigger independent main verification; workflow semantics unchanged.
 name: Greenfield PostgreSQL tests
@@ -44,7 +45,7 @@ jobs:
           export LC_ALL=C
           for test in db/tests/*.sql; do
             case "$(basename "$test")" in
-              0131_metadata_entitlement.sql|0132_direct_master_entitlement.sql|0133_typed_catalog_attributes.sql|0134_catalog_option_extension.sql) continue ;; # Current paired tests run after their exact migrations below.
+              0131_metadata_entitlement.sql|0132_direct_master_entitlement.sql|0133_typed_catalog_attributes.sql|0134_catalog_option_extension.sql|0135_catalog_option_retirement.sql) continue ;; # Current paired tests run after their exact migrations below.
               0078_price_outbox.sql|0079_inventory_outbox.sql|0082_price_list_outbox.sql|0083_price_tier_outbox.sql|0084_price_eligibility_outbox.sql|0085_catalog_outbox.sql|0086_category_outbox.sql) continue ;; # Historical exact contracts run separately at 0081, 0082, 0083, 0084, 0085 and 0086.
             esac
             echo "Testing $test"
@@ -219,6 +220,13 @@ jobs:
           set -euo pipefail
           docker exec -i "$PG_CONTAINER" psql -X -U postgres -d upc_greenfield_test -v ON_ERROR_STOP=1 < db/migrations/0134_catalog_option_extension.sql
           docker exec -i "$PG_CONTAINER" psql -X -U postgres -d upc_greenfield_test -v ON_ERROR_STOP=1 < db/tests/0134_catalog_option_extension.sql
+      - name: Apply 0135 and verify retirement and active options
+        env:
+          PG_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          set -euo pipefail
+          docker exec -i "$PG_CONTAINER" psql -X -U postgres -d upc_greenfield_test -v ON_ERROR_STOP=1 < db/migrations/0135_catalog_option_retirement.sql
+          docker exec -i "$PG_CONTAINER" psql -X -U postgres -d upc_greenfield_test -v ON_ERROR_STOP=1 < db/tests/0135_catalog_option_retirement.sql
 
   return-upgrade:
     runs-on: ubuntu-latest
@@ -2053,8 +2061,8 @@ jobs:
         env:
           PG_CONTAINER: ${{ job.services.postgres.id }}
         run: |
-          bash -n db/tests/recovery/tenant_bank_statement_restore_rehearsal.sh
-          bash db/tests/recovery/tenant_bank_statement_restore_rehearsal.sh
+          bash -n db/ci/run_current_bank_restore_0135.sh
+          bash db/ci/run_current_bank_restore_0135.sh statement
 
 
   tenant-bank-evidence-writer-guard:
@@ -2183,8 +2191,8 @@ jobs:
         env:
           PG_CONTAINER: ${{ job.services.postgres.id }}
         run: |
-          bash -n db/tests/recovery/tenant_bank_integrated_encrypted_restore.sh
-          bash db/tests/recovery/tenant_bank_integrated_encrypted_restore.sh
+          bash -n db/ci/run_current_bank_restore_0135.sh
+          bash db/ci/run_current_bank_restore_0135.sh encrypted
 
 
   current-paid-module-status-upgrade:
@@ -2264,3 +2272,13 @@ jobs:
           docker exec -i "$PG_CONTAINER" psql -X -U postgres -d upc_greenfield_test -v ON_ERROR_STOP=1 < db/tests/0134_catalog_option_extension.sql
           bash -n db/tests/upgrade/0134_catalog_option_extension_races.sh
           bash db/tests/upgrade/0134_catalog_option_extension_races.sh
+      - name: Upgrade populated 0134 and verify non-destructive retirement, selector and six actual races
+        env:
+          PG_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          set -euo pipefail
+          bash -n db/tests/upgrade/0135_catalog_option_retirement.sh
+          bash db/tests/upgrade/0135_catalog_option_retirement.sh
+          docker exec -i "$PG_CONTAINER" psql -X -U postgres -d upc_greenfield_test -v ON_ERROR_STOP=1 < db/tests/0135_catalog_option_retirement.sql
+          bash -n db/tests/upgrade/0135_catalog_option_retirement_races.sh
+          bash db/tests/upgrade/0135_catalog_option_retirement_races.sh
