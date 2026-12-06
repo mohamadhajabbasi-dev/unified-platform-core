@@ -36,3 +36,9 @@ jobs:
         run: |
           bash -n docs/candidates/catalog_attribute_lifecycle/upgrade.sh
           bash docs/candidates/catalog_attribute_lifecycle/upgrade.sh
+      - name: Append-only option extension acceptance
+        env:
+          PG_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          docker exec -i "$PG_CONTAINER" psql -X -U postgres -d upc_greenfield_test -v ON_ERROR_STOP=1 < docs/candidates/catalog_attribute_lifecycle/extend_options.sql
+          docker exec -i "$PG_CONTAINER" psql -X -U postgres -d upc_greenfield_test -v ON_ERROR_STOP=1 < docs/candidates/catalog_attribute_lifecycle/extend_options_acceptance.sql
