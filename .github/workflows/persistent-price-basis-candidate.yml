@@ -41,3 +41,4 @@ jobs:
           p < experiments/persistent-price-basis/reconnect.sql
           p < experiments/persistent-price-basis/durable-replay.sql
           bash experiments/persistent-price-basis/races.sh
+          p < experiments/persistent-price-basis/window-boundary.sql

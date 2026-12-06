@@ -131,7 +131,7 @@ DECLARE t uuid:=iam.current_tenant_id(); base_id uuid; e record; r record; targe
 BEGIN
  IF t IS NULL OR iam.has_permission('catalog.read') IS DISTINCT FROM true OR iam.has_permission('catalog.price.write') IS DISTINCT FROM true OR platform.module_enabled('catalog') IS DISTINCT FROM true OR platform.has_paid_entitlement('catalog') IS DISTINCT FROM true THEN RAISE EXCEPTION 'Price rule access denied' USING ERRCODE='42501'; END IF;
  IF current_setting('transaction_isolation')<>'read committed' THEN RAISE EXCEPTION 'READ COMMITTED required' USING ERRCODE='25000'; END IF;
- IF p_request_id IS NULL OR p_expected_original_ids IS NULL OR array_ndims(p_expected_original_ids) IS DISTINCT FROM 1 OR array_lower(p_expected_original_ids,1) IS DISTINCT FROM 1 OR cardinality(p_expected_original_ids) NOT BETWEEN 1 AND 100
+ IF p_request_id IS NULL OR p_at IS NULL OR NOT isfinite(p_at) OR p_expected_original_ids IS NULL OR array_ndims(p_expected_original_ids) IS DISTINCT FROM 1 OR array_lower(p_expected_original_ids,1) IS DISTINCT FROM 1 OR cardinality(p_expected_original_ids) NOT BETWEEN 1 AND 100
  OR cardinality(p_expected_original_ids)<>(SELECT count(DISTINCT id) FROM unnest(p_expected_original_ids) u(id))
  THEN RAISE EXCEPTION 'Invalid expected original IDs' USING ERRCODE='22023'; END IF;
  PERFORM pg_advisory_xact_lock(hashtextextended(jsonb_build_array('catalog-pricing',t)::text,0));
@@ -145,18 +145,19 @@ BEGIN
   IF receipt.request_payload IS DISTINCT FROM payload THEN RAISE EXCEPTION 'Conflicting price batch request ID' USING ERRCODE='22023'; END IF;
   RETURN receipt.successor_ids;
  END IF;
+ IF p_at<transaction_timestamp() THEN RAISE EXCEPTION 'New configured price request cannot be backdated' USING ERRCODE='22023'; END IF;
  FOREACH base_id IN ARRAY p_expected_original_ids LOOP
   SELECT pe.*,l.currency INTO e FROM catalog.price_entries pe JOIN catalog.price_lists l USING(tenant_id,price_list_id)
    WHERE pe.tenant_id=t AND pe.price_id=base_id AND l.list_key='original' AND l.is_active;
-  IF NOT FOUND OR e.currency IS DISTINCT FROM p_currency THEN RAISE EXCEPTION 'Expected original unavailable' USING ERRCODE='22023'; END IF;
+  IF NOT FOUND OR e.currency IS DISTINCT FROM p_currency OR NOT (e.valid_during @> p_at) OR lower(e.valid_during)>=p_at THEN RAISE EXCEPTION 'Expected original unavailable or stale' USING ERRCODE='22023'; END IF;
   FOR r IN SELECT b.*,l.is_active,l.currency,l.list_key FROM catalog.price_basis_rules b JOIN catalog.price_lists l ON l.tenant_id=b.tenant_id AND l.price_list_id=b.target_list_id
    WHERE b.tenant_id=t AND b.variant_id=e.variant_id AND b.is_active
      AND NOT EXISTS(SELECT 1 FROM catalog.price_basis_rules newer WHERE newer.tenant_id=b.tenant_id AND newer.variant_id=b.variant_id AND newer.target_list_id=b.target_list_id AND newer.revision>b.revision)
    ORDER BY b.target_list_id LOOP
    IF r.basis_list_id IS DISTINCT FROM e.price_list_id OR r.rounding_quantum IS DISTINCT FROM p_quantum OR NOT r.is_active OR r.currency IS DISTINCT FROM p_currency OR r.list_key NOT IN ('discounted','colleague','wholesale')
    THEN RAISE EXCEPTION 'Persisted rule inconsistent with request' USING ERRCODE='22023'; END IF;
-   SELECT pe.price_id INTO target_id FROM catalog.price_entries pe WHERE pe.tenant_id=t AND pe.variant_id=e.variant_id AND pe.price_list_id=r.target_list_id AND pe.valid_during=e.valid_during;
-   IF NOT FOUND THEN RAISE EXCEPTION 'Aligned target period required' USING ERRCODE='22023'; END IF;
+   SELECT pe.price_id INTO target_id FROM catalog.price_entries pe WHERE pe.tenant_id=t AND pe.variant_id=e.variant_id AND pe.price_list_id=r.target_list_id AND pe.valid_during @> p_at AND lower(pe.valid_during)<p_at;
+   IF NOT FOUND THEN RAISE EXCEPTION 'Target period must cover effective instant' USING ERRCODE='22023'; END IF;
    IF target_id=ANY(expanded) OR cardinality(expanded)>=100 THEN RAISE EXCEPTION 'Duplicate or oversized expanded batch' USING ERRCODE='22023'; END IF;
    expanded:=array_append(expanded,target_id);
    rules:=rules||jsonb_build_object(target_id::text,jsonb_build_object('basis_price_id',base_id,'kind',r.adjustment_kind,'delta',r.delta));
