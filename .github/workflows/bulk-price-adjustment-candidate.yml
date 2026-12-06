@@ -38,3 +38,5 @@ jobs:
           set -euo pipefail
           docker exec -i "$PG_CONTAINER" psql -X -U postgres -d upc_greenfield_test -v ON_ERROR_STOP=1 < docs/candidates/bulk_price_adjustment/adjust.sql
           docker exec -i "$PG_CONTAINER" psql -X -U postgres -d upc_greenfield_test -v ON_ERROR_STOP=1 < docs/candidates/bulk_price_adjustment/acceptance.sql
+          bash -n docs/candidates/bulk_price_adjustment/races.sh
+          bash docs/candidates/bulk_price_adjustment/races.sh

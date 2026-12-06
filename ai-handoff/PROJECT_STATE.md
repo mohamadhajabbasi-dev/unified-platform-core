@@ -1744,3 +1744,7 @@ Next: REVIEW-029A — core dependency design for tenant business locations and s
 
 ## BUILD-BULK-PRICE-ADJUSTMENT-CANDIDATE — 2026-12-06
 - Independent unnumbered candidate on verified 0134 main while 0135 integrated CI runs. Added executable SQL, acceptance and isolated CI; canonical four-price history, explicit fixed/percent change, rounding quantum, shared lock, authorization, replay and atomic rejection. See docs/candidates/bulk_price_adjustment/README.md. UNVERIFIED until exact targeted CI; no numbered ID reservation or final financial policy. 23/27/7 unchanged. Next inspect 0135 integrated CI, candidate targeted results, then actual races and forward-port on latest verified main only. No production/legacy access.
+
+
+## VERIFY-BULK-PRICE-ACCEPTANCE / BUILD-BULK-PRICE-RACES — 2026-12-06
+- Exact isolated run 47663783273 at 55ac6ca9e00ff72e113edb5b2c001d42027721ad terminal SUCCESS 1/1; job 146127051688 PASS canonical temporal batch adjustment, fixed/percent, explicit quantum, four prices, atomic rejection, replay, history, entitlement, isolation and existing outbox. Runtime candidate unchanged. Added committed fixture from exact acceptance seed, four actual observed lock races (same replay, conflict, rollback/retry, committed permission revoke/authorized retry), outbox count, original prices and independent tenant preservation. New targeted CI required; no claim of success before run. No numbered successor, final commercial policy or production/legacy access. 0135 corrected restore gate running separately. 23/27/7 unchanged.
