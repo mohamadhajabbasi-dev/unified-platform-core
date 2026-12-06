@@ -2,10 +2,11 @@ name: Synthetic bulk price adjustment candidate
 on:
   push:
     branches:
-      - feature/upc-dependent-pricing-candidate
+      - feature/upc-tiered-pricing-candidate
     paths:
       - 'docs/candidates/bulk_price_adjustment/**'
       - 'docs/candidates/dependent_pricing/**'
+      - 'docs/candidates/tiered_pricing/**'
       - '.github/workflows/bulk-price-adjustment-candidate.yml'
   workflow_dispatch:
 permissions:
@@ -40,6 +41,10 @@ jobs:
           docker exec -i "$PG_CONTAINER" psql -X -U postgres -d upc_greenfield_test -v ON_ERROR_STOP=1 < docs/candidates/bulk_price_adjustment/adjust.sql
           docker exec -i "$PG_CONTAINER" psql -X -U postgres -d upc_greenfield_test -v ON_ERROR_STOP=1 < docs/candidates/bulk_price_adjustment/acceptance.sql
           docker exec -i "$PG_CONTAINER" psql -X -U postgres -d upc_greenfield_test -v ON_ERROR_STOP=1 < docs/candidates/dependent_pricing/dependent.sql
+          docker exec -i "$PG_CONTAINER" psql -X -U postgres -d upc_greenfield_test -v ON_ERROR_STOP=1 < docs/candidates/dependent_pricing/acceptance.sql
+          docker exec -i "$PG_CONTAINER" psql -X -U postgres -d upc_greenfield_test -v ON_ERROR_STOP=1 < docs/candidates/bulk_price_adjustment/acceptance.sql
+          docker exec -i "$PG_CONTAINER" psql -X -U postgres -d upc_greenfield_test -v ON_ERROR_STOP=1 < docs/candidates/tiered_pricing/tiered.sql
+          docker exec -i "$PG_CONTAINER" psql -X -U postgres -d upc_greenfield_test -v ON_ERROR_STOP=1 < docs/candidates/tiered_pricing/acceptance.sql
           docker exec -i "$PG_CONTAINER" psql -X -U postgres -d upc_greenfield_test -v ON_ERROR_STOP=1 < docs/candidates/dependent_pricing/acceptance.sql
           docker exec -i "$PG_CONTAINER" psql -X -U postgres -d upc_greenfield_test -v ON_ERROR_STOP=1 < docs/candidates/bulk_price_adjustment/acceptance.sql
           bash -n docs/candidates/bulk_price_adjustment/races.sh
