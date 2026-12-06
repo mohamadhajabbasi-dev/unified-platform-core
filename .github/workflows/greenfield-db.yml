@@ -2061,8 +2061,8 @@ jobs:
         env:
           PG_CONTAINER: ${{ job.services.postgres.id }}
         run: |
-          bash -n db/tests/recovery/tenant_bank_statement_restore_rehearsal.sh
-          bash db/tests/recovery/tenant_bank_statement_restore_rehearsal.sh
+          bash -n db/ci/run_current_bank_restore_0135.sh
+          bash db/ci/run_current_bank_restore_0135.sh statement
 
 
   tenant-bank-evidence-writer-guard:
@@ -2191,8 +2191,8 @@ jobs:
         env:
           PG_CONTAINER: ${{ job.services.postgres.id }}
         run: |
-          bash -n db/tests/recovery/tenant_bank_integrated_encrypted_restore.sh
-          bash db/tests/recovery/tenant_bank_integrated_encrypted_restore.sh
+          bash -n db/ci/run_current_bank_restore_0135.sh
+          bash db/ci/run_current_bank_restore_0135.sh encrypted
 
 
   current-paid-module-status-upgrade:
