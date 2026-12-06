@@ -1,0 +1,6 @@
+# Explicit original-dependent pricing candidate
+
+
+## VERIFY-BULK-POPULATED / BUILD-DEPENDENT-PRICING-CANDIDATE — 2026-12-06
+- Exact bulk candidate 8ddc3339b387d977bf76cf92f4684788a66db0c6 run 47666267348 SUCCESS 2/2; populated job 146134845065 verified exact prior domain rows/relation inventory, existing order/reservation, rejected stale checkout with zero effects, fresh checkout and old replay. Targeted job 146134845194 acceptance and four real lock races PASS. Tested bulk branch retained unchanged for forward-port after verified 0135 main.
+- Independent dependent-price candidate derived from that exact tested bulk commit, provisional explicit per-batch original-price dependency rules; one generalized overload and legacy six-argument wrapper, same canonical writer/lock/authorization/constraint/outbox, fixed or percentage from rounded new original amount, no new relation or stored policy, no cycles or cross-variant/tenant source, all-or-none and desired-state replay. Explicit rule map, not automatic persistent dependency; tiered pricing still unsupported. New acceptance and prior regression CI required. No final financial policy or numbered migration reserved; 23/27/7 unchanged. PR #90 CI 47665983075 still running on last observation. No production/legacy access.
