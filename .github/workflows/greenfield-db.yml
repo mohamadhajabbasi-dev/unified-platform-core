@@ -2257,3 +2257,10 @@ jobs:
         run: |
           bash -n db/prototypes/metadata_entitlement/expansion.sh
           bash db/prototypes/metadata_entitlement/expansion.sh
+
+      - name: Verify two shared-executor creation-only guards and existing readers
+        env:
+          PG_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          bash -n db/prototypes/metadata_entitlement/shared.sh
+          bash db/prototypes/metadata_entitlement/shared.sh
