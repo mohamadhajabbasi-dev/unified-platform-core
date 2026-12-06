@@ -40,3 +40,4 @@ jobs:
           p < "$RUNNER_TEMP/committed-basis.sql"
           p < experiments/persistent-price-basis/reconnect.sql
           p < experiments/persistent-price-basis/durable-replay.sql
+          bash experiments/persistent-price-basis/races.sh
