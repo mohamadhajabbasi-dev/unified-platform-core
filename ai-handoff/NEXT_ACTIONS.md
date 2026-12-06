@@ -1,7 +1,7 @@
 # NEXT_ACTIONS — مراحل بعدی به ترتیب
 
 <!-- UPC_LATEST_CHECKPOINT -->
-> Latest checkpoint: REVIEW-128 VERIFIED_BRANCH 86/86; main 0128 unchanged. REVIEW-129 linked executor expiry hypothesis authored UNVERIFIED. Next exact CI and writer dependency classification. No production.
+> Latest checkpoint: REVIEW-128 VERIFIED_BRANCH 86/86; main 0128 unchanged. REVIEW-129 pushed ef69e21f, exact CI 47621849999 queued; UNVERIFIED. Next exact CI and remaining authorization path classification. No production.
 <!-- /UPC_LATEST_CHECKPOINT -->
 
 
@@ -1760,3 +1760,6 @@
 ## REVIEW-129 / EXECUTOR-EXPIRY-002 — 2026-12-06
 - REVIEW-128 exact 2d722cf20e57145dbbc75a7d2271cd6d35e12b1b run 47548130738: independently retrieved 86/86 successful and job 145761366482 exact baseline and PASS for expired three writes/replays, runtime-only bypass, unpaid denial, paid restore, independent approval/role denial, six audit rows, rollback. VERIFIED_BRANCH only; main 0128 unchanged, tariff head unchanged.
 - Reviewed exact functions catalog.set_variant_attribute_value (0067), crm.set_customer_tag (0063), content.capture_article_revision (0074), paired original fixtures and dependency/target policies. New db/prototypes/delegated_roles/linked_executor_expiry_fixture.sql reuses disposable expired fixture and existing role/executors, adds synthetic parents and actual historical insert/update/replay, guarded two-check changes and target restrictive RLS, keeps runtime history and billing reads unchanged. Eight actual denial paths repeated for expired and unpaid term, renewed update/insert/replay, independent approval/role denial, expected ten target audits, full parent and prior audit invariance, rollback and outer source snapshot. No new canonical relation, no numbered migration, no permanent role or commercial policy. This is diagnostic only; not a post-lock race or COMMIT guarantee; historical read/export and broader executor/dependency paths, pricing convergence remain open. CI UNVERIFIED. Next exact CI and dedicated log; fix demonstrated failures, avoid repeating verified rehearsals. No operational, legacy, main or repository setting changes.
+
+## REVIEW-129-PUSH — 2026-12-06
+- Exact code ef69e21f2247b85b53116774d8fcc6e74cb06b3e / tree fc635e7bc55e2acebeeda151150450bc18eabafd pushed, remote branch HEAD verified, linked_executor_expiry_fixture.sql blob cf4d3b7249bf1f7191b91d21823b6184a648fc98 verified. New push CI 47621849999 queued; UNVERIFIED. REVIEW-128 confirmed 86/86. First next inspect all exact CI jobs and dedicated log; fix demonstrated failures only. Historic access/export and remaining dependency/financial/worker paths, commercial convergence remain open. No main, server, legacy, operational or historical migration changes. Docs-only checkpoint, no new run expected.
