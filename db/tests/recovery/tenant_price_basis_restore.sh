@@ -90,7 +90,9 @@ assert len(rows)==1
 m=json.loads(rows[0][3])
 m[next(iter(m))]="e1420000-0000-4000-8000-000000000001"
 rows[0][3]=json.dumps(m)
-with open(sys.argv[2],"w",newline="") as f: csv.writer(f).writerows(rows)
+with open(sys.argv[2],"w",newline="") as f: csv.writer(f,lineterminator="\n").writerows(rows)
+# COPY FROM STDIN combines this CSV with PostgreSQL's LF-only stream.
+assert b"\r" not in open(sys.argv[2],"rb").read()
 PY
 # Native reconstruction in a sealed fresh DB; never write into the source.
 dump --section=pre-data > "$tmp/pre.sql"
