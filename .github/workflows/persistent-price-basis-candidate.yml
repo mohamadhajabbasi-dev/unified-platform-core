@@ -43,3 +43,31 @@ jobs:
           bash experiments/persistent-price-basis/races.sh
           p < experiments/persistent-price-basis/window-boundary.sql
           p < experiments/persistent-price-basis/tier-formulas.sql
+
+  configured-price-populated:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: upc_greenfield_test
+          POSTGRES_HOST_AUTH_METHOD: trust
+        options: >-
+          --health-cmd "pg_isready -U postgres -d upc_greenfield_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - run: python3 db/check_migrations.py
+      - name: Committed populated upgrade and checkout
+        env:
+          PG_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          set -euo pipefail
+          bash db/ci/apply_migrations.sh 0135_catalog_option_retirement.sql
+          bash db/tests/upgrade/0136_temporal_bulk_pricing.sh
+          bash db/tests/upgrade/0137_direct_price_security.sh
+          bash -n experiments/persistent-price-basis/populated.sh
+          bash experiments/persistent-price-basis/populated.sh
