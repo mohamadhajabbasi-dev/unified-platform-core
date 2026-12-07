@@ -116,3 +116,100 @@ snapshot >"$tmp/revoked-after"
 cmp "$tmp/revoked-before" "$tmp/revoked-after"
 [[ "$(p -c "SELECT count(*) FROM catalog.identity_variant_request_receipts WHERE tenant_id='$t'")" == 1 ]]
 echo 'PASS real advisory wait and committed write revocation deny new request without new variant/receipt or other facts'
+
+# Revoked replay must not disclose an existing receipt, even after an actual wait.
+receipts() {
+ p -c "SELECT to_jsonb(x) FROM catalog.identity_variant_request_receipts x ORDER BY tenant_id,request_id"
+}
+receipts >"$tmp/receipts-before"
+if p -c "SET SESSION AUTHORIZATION upc_master_write_b; SELECT $call" >"$tmp/denied-replay" 2>&1; then
+ echo 'FAIL revoked replay admitted'; exit 1
+fi
+grep -q 'Identity request access denied' "$tmp/denied-replay"
+receipts >"$tmp/receipts-after"
+cmp "$tmp/receipts-before" "$tmp/receipts-after"
+p -c "INSERT INTO iam.role_grants(tenant_id,role_id,permission_key) VALUES('$t','$role','catalog.write')"
+p >"$tmp/holder" 2>&1 <<SQL &
+SET application_name='receipt_holder';
+BEGIN;
+SELECT pg_advisory_xact_lock(hashtextextended(jsonb_build_array('catalog-identity-request','$t'::uuid,'$req'::uuid)::text,0));
+SELECT pg_sleep(5);
+COMMIT;
+SQL
+holder=$!; holder_ready
+p >"$tmp/waiter" 2>&1 <<SQL &
+\set VERBOSITY verbose
+SET application_name='receipt_waiter';
+SET SESSION AUTHORIZATION upc_master_write_b;
+SET statement_timeout='40s';
+SELECT $call;
+SQL
+waiter=$!; waiter_blocked
+p -c "DELETE FROM iam.role_grants WHERE tenant_id='$t' AND role_id='$role' AND permission_key='catalog.write'"
+snapshot >"$tmp/revoked-replay-before"
+wait "$holder" || { cat "$tmp/holder"; exit 1; }
+if wait "$waiter"; then cat "$tmp/waiter"; echo 'FAIL revoked receipt replay admitted'; exit 1; fi
+grep -q '42501:.*Identity request access denied after lock' "$tmp/waiter" || { cat "$tmp/waiter"; exit 1; }
+snapshot >"$tmp/revoked-replay-after"
+cmp "$tmp/revoked-replay-before" "$tmp/revoked-replay-after"
+receipts >"$tmp/receipts-after"
+cmp "$tmp/receipts-before" "$tmp/receipts-after"
+echo 'PASS existing receipt replay denied before and after real wait with committed revocation; no facts or receipts changed'
+# Independent tenant A has its own paid catalog entitlement and uses exactly
+# the same request UUID and SKU. A must never obtain tenant B's result.
+p <<'SQL'
+SET SESSION AUTHORIZATION upc_master_write_admin;
+DO $seed$
+DECLARE t uuid:='d1320000-0000-4000-8000-000000000001'; d date:=(statement_timestamp() AT TIME ZONE 'UTC')::date; s uuid; i uuid;
+BEGIN
+ s:=platform.create_subscription(t,'identity-replay-renew',d,d+30,'Synthetic renewal',1000,'IRR');
+ PERFORM platform.specify_purchased_module(t,s,'catalog');
+ i:=platform.issue_subscription_invoice(t,s,d+7);
+ PERFORM platform.record_billing_payment(t,i,'synthetic','platform','identity-replay-renew-paid',1000,'IRR',clock_timestamp());
+END $seed$;
+RESET SESSION AUTHORIZATION;
+SET SESSION AUTHORIZATION upc_master_write_a;
+DO $seed$
+DECLARE p uuid; c uuid; v uuid:='d1330000-0000-4000-8000-000000000001';
+BEGIN
+ SELECT product_id INTO STRICT p FROM catalog.variants WHERE variant_id=v;
+ c:=catalog.register_attribute_definition('color','Color','option',ARRAY['Black','White']);
+ PERFORM catalog.set_variant_attribute_value(v,c,'Black');
+ PERFORM catalog.configure_product_identity(p,ARRAY[c]);
+END $seed$;
+RESET SESSION AUTHORIZATION;
+SQL
+ta=d1320000-0000-4000-8000-000000000001
+pa=$(p -c "SELECT product_id FROM catalog.variants WHERE tenant_id='$ta' AND variant_id='d1330000-0000-4000-8000-000000000001'")
+ca=$(p -c "SELECT attribute_id FROM catalog.attribute_definitions WHERE tenant_id='$ta' AND attribute_key='color'")
+for id in "$pa" "$ca"; do [[ "$id" =~ ^[0-9a-f-]{36}$ ]]; done
+# Foreign product requested before A has any receipt for this key.
+if p -c "SET SESSION AUTHORIZATION upc_master_write_a; SELECT $call" >"$tmp/foreign" 2>&1; then
+ echo 'FAIL foreign result disclosed'; exit 1
+fi
+grep -q 'Identity product unavailable' "$tmp/foreign"
+receipts >"$tmp/receipts-after"
+cmp "$tmp/receipts-before" "$tmp/receipts-after"
+calla="catalog.create_identity_variant('$req','$pa','receipt-race','Synthetic receipt',jsonb_build_object('$ca','White'))"
+ra=$(p -c "SET SESSION AUTHORIZATION upc_master_write_a; SELECT $calla")
+[[ "$ra" =~ ^[0-9a-f-]{36}$ && "$ra" != "$result" ]]
+snapshot >"$tmp/tenant-replay-before"
+receipts >"$tmp/tenant-receipts-before"
+[[ "$(p -c "SET SESSION AUTHORIZATION upc_master_write_a; SELECT $calla")" == "$ra" ]]
+snapshot >"$tmp/tenant-replay-after"
+receipts >"$tmp/tenant-receipts-after"
+cmp "$tmp/tenant-replay-before" "$tmp/tenant-replay-after"
+cmp "$tmp/tenant-receipts-before" "$tmp/tenant-receipts-after"
+[[ "$(p -c "SELECT count(*) FROM catalog.identity_variant_request_receipts WHERE request_id='$req'")" == 2 ]]
+[[ "$(p -c "SELECT variant_id FROM catalog.identity_variant_request_receipts WHERE tenant_id='$t' AND request_id='$req'")" == "$result" ]]
+[[ "$(p -c "SELECT count(*) FROM catalog.variant_attribute_values WHERE tenant_id='$ta' AND variant_id='$ra'")" == 1 ]]
+# B authorized again: both exact results remain independent.
+p -c "INSERT INTO iam.role_grants(tenant_id,role_id,permission_key) VALUES('$t','$role','catalog.write')"
+snapshot >"$tmp/both-before"
+[[ "$(p -c "SET SESSION AUTHORIZATION upc_master_write_b; SELECT $call")" == "$result" ]]
+[[ "$(p -c "SET SESSION AUTHORIZATION upc_master_write_a; SELECT $calla")" == "$ra" ]]
+snapshot >"$tmp/both-after"
+receipts >"$tmp/both-receipts"
+cmp "$tmp/both-before" "$tmp/both-after"
+cmp "$tmp/tenant-receipts-before" "$tmp/both-receipts"
+echo 'PASS two paid tenants share one request UUID and SKU with distinct canonical results, foreign product denied, both exact replays preserve all facts'
