@@ -166,7 +166,7 @@ CREATE POLICY price_basis_executor_tier ON catalog.price_quantity_tiers FOR INSE
 -- all actual temporal price mutations to the existing canonical 0136 writer.
 CREATE FUNCTION catalog.adjust_configured_price_batch(p_request_id uuid,p_expected_original_ids uuid[],p_kind text,p_delta numeric,p_currency text,p_quantum numeric,p_at timestamptz,p_tier_amounts jsonb DEFAULT NULL)
 RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $fn$
-DECLARE t uuid:=iam.current_tenant_id(); base_id uuid; e record; r record; target_id uuid; expanded uuid[]:=p_expected_original_ids; rules jsonb:='{}'::jsonb; payload jsonb; receipt catalog.price_basis_batch_receipts%ROWTYPE; result jsonb; effective_tiers jsonb:=coalesce(p_tier_amounts,'{}'::jsonb); q record; item jsonb; base_amount numeric; raw_amount numeric; remainder numeric; tier_value numeric; group_ids uuid[]; chunk_ids uuid[]:=ARRAY[]::uuid[]; chunks jsonb:='[]'::jsonb; chunk jsonb; chunk_rules jsonb; chunk_tiers jsonb;
+DECLARE t uuid:=iam.current_tenant_id(); base_id uuid; e record; r record; target_id uuid; expanded uuid[]:=p_expected_original_ids; rules jsonb:='{}'::jsonb; payload jsonb; receipt catalog.price_basis_batch_receipts%ROWTYPE; result jsonb; effective_tiers jsonb:=coalesce(p_tier_amounts,'{}'::jsonb); tier_row record; item jsonb; base_amount numeric; raw_amount numeric; remainder numeric; tier_value numeric; group_ids uuid[]; chunk_ids uuid[]:=ARRAY[]::uuid[]; chunks jsonb:='[]'::jsonb; chunk jsonb; chunk_rules jsonb; chunk_tiers jsonb;
  ceiling constant numeric:=9999999999999999.9999;
 BEGIN
  IF t IS NULL OR iam.has_permission('catalog.read') IS DISTINCT FROM true OR iam.has_permission('catalog.price.write') IS DISTINCT FROM true OR platform.module_enabled('catalog') IS DISTINCT FROM true OR platform.has_paid_entitlement('catalog') IS DISTINCT FROM true THEN RAISE EXCEPTION 'Price rule access denied' USING ERRCODE='42501'; END IF;
@@ -211,15 +211,15 @@ BEGIN
     remainder:=mod(raw_amount,p_quantum);
     base_amount:=raw_amount-remainder+CASE WHEN remainder*2>=p_quantum THEN p_quantum ELSE 0 END;
     IF base_amount>ceiling THEN RAISE EXCEPTION 'Original basis overflow' USING ERRCODE='22023'; END IF;
-    FOR q IN SELECT tier_id,quantity_range FROM catalog.price_quantity_tiers WHERE tenant_id=t AND price_id=target_id ORDER BY tier_id LOOP
-     item:=r.tier_rules->q.quantity_range::text;
+    FOR tier_row IN SELECT tier_id,quantity_range FROM catalog.price_quantity_tiers WHERE tenant_id=t AND price_id=target_id ORDER BY tier_id LOOP
+     item:=r.tier_rules->tier_row.quantity_range::text;
      IF item IS NULL THEN RAISE EXCEPTION 'Configured tier ranges changed' USING ERRCODE='22023'; END IF;
-     IF effective_tiers ? q.tier_id::text THEN RAISE EXCEPTION 'Manual amount conflicts with configured tier formula' USING ERRCODE='22023'; END IF;
+     IF effective_tiers ? tier_row.tier_id::text THEN RAISE EXCEPTION 'Manual amount conflicts with configured tier formula' USING ERRCODE='22023'; END IF;
      raw_amount:=CASE item->>'kind' WHEN 'percent' THEN base_amount*(1+(item->>'delta')::numeric*0.01) ELSE base_amount+(item->>'delta')::numeric END;
      IF raw_amount<0 OR raw_amount>ceiling THEN RAISE EXCEPTION 'Configured tier amount out of range' USING ERRCODE='22023'; END IF;
      remainder:=mod(raw_amount,p_quantum);
      tier_value:=raw_amount-remainder+CASE WHEN remainder*2>=p_quantum THEN p_quantum ELSE 0 END;
-     effective_tiers:=effective_tiers||jsonb_build_object(q.tier_id::text,tier_value);
+     effective_tiers:=effective_tiers||jsonb_build_object(tier_row.tier_id::text,tier_value);
     END LOOP;
    END IF;
    expanded:=array_append(expanded,target_id);
