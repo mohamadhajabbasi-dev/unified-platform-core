@@ -45,7 +45,7 @@ jobs:
           export LC_ALL=C
           for test in db/tests/*.sql; do
             case "$(basename "$test")" in
-              0131_metadata_entitlement.sql|0132_direct_master_entitlement.sql|0133_typed_catalog_attributes.sql|0134_catalog_option_extension.sql|0135_catalog_option_retirement.sql|0136_temporal_bulk_pricing.sql|0137_direct_price_security.sql) continue ;; # Current paired tests run after their exact migrations below.
+              0131_metadata_entitlement.sql|0132_direct_master_entitlement.sql|0133_typed_catalog_attributes.sql|0134_catalog_option_extension.sql|0135_catalog_option_retirement.sql|0136_temporal_bulk_pricing.sql|0137_direct_price_security.sql|0138_persistent_price_basis.sql) continue ;; # Current paired tests run after their exact migrations below.
               0078_price_outbox.sql|0079_inventory_outbox.sql|0082_price_list_outbox.sql|0083_price_tier_outbox.sql|0084_price_eligibility_outbox.sql|0085_catalog_outbox.sql|0086_category_outbox.sql) continue ;; # Historical exact contracts run separately at 0081, 0082, 0083, 0084, 0085 and 0086.
             esac
             echo "Testing $test"
@@ -244,6 +244,13 @@ jobs:
           docker exec -i "$PG_CONTAINER" psql -X -U postgres -d upc_greenfield_test -v ON_ERROR_STOP=1 < db/migrations/0137_direct_price_security.sql
           docker exec -i "$PG_CONTAINER" psql -X -U postgres -d upc_greenfield_test -v ON_ERROR_STOP=1 < db/tests/0137_direct_price_security.sql
           docker exec -i "$PG_CONTAINER" psql -X -U postgres -d upc_greenfield_test -v ON_ERROR_STOP=1 < db/tests/0136_temporal_bulk_pricing.sql
+      - name: Apply 0138 and verify persisted price rules on current Foundation
+        env:
+          PG_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          set -euo pipefail
+          docker exec -i "$PG_CONTAINER" psql -X -U postgres -d upc_greenfield_test -v ON_ERROR_STOP=1 < db/migrations/0138_persistent_price_basis.sql
+          docker exec -i "$PG_CONTAINER" psql -X -U postgres -d upc_greenfield_test -v ON_ERROR_STOP=1 < db/tests/0138_persistent_price_basis.sql
 
   return-upgrade:
     runs-on: ubuntu-latest
@@ -2404,3 +2411,69 @@ jobs:
           bash db/ci/apply_migrations.sh 0137_direct_price_security.sql
           bash -n db/tests/upgrade/0137_direct_price_security_races.sh
           bash db/tests/upgrade/0137_direct_price_security_races.sh strict
+
+  configured-price-batch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: upc_greenfield_test
+          POSTGRES_HOST_AUTH_METHOD: trust
+        options: >-
+          --health-cmd "pg_isready -U postgres -d upc_greenfield_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - run: python3 db/check_migrations.py
+      - name: Apply exact 0138 and verify committed configured pricing
+        env:
+          PG_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          set -euo pipefail
+          bash db/ci/apply_migrations.sh 0138_persistent_price_basis.sql
+          p() { docker exec -i "$PG_CONTAINER" psql -X -U postgres -d upc_greenfield_test -v ON_ERROR_STOP=1 "$@"; }
+          cp db/tests/0138_persistent_price_basis.sql "$RUNNER_TEMP/persisted-basis.sql"
+          p < "$RUNNER_TEMP/persisted-basis.sql"
+          p < db/tests/0137_direct_price_security.sql
+          p < db/tests/0136_temporal_bulk_pricing.sql
+          # Run committed fixture last; earlier numbered historical suites retain rollback.
+          sed '$s/^ROLLBACK;$/COMMIT;/' "$RUNNER_TEMP/persisted-basis.sql" > "$RUNNER_TEMP/committed-basis.sql"
+          grep -q '^COMMIT;$' "$RUNNER_TEMP/committed-basis.sql"
+          p < "$RUNNER_TEMP/committed-basis.sql"
+          p < db/tests/upgrade/0138_price_basis/reconnect.sql
+          p < db/tests/upgrade/0138_price_basis/durable-replay.sql
+          bash db/tests/upgrade/0138_price_basis/races.sh
+          p < db/tests/upgrade/0138_price_basis/window-boundary.sql
+          p < db/tests/upgrade/0138_price_basis/tier-formulas.sql
+
+  configured-price-populated:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: upc_greenfield_test
+          POSTGRES_HOST_AUTH_METHOD: trust
+        options: >-
+          --health-cmd "pg_isready -U postgres -d upc_greenfield_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - run: python3 db/check_migrations.py
+      - name: Committed populated upgrade and checkout
+        env:
+          PG_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          set -euo pipefail
+          bash db/ci/apply_migrations.sh 0135_catalog_option_retirement.sql
+          bash db/tests/upgrade/0136_temporal_bulk_pricing.sh
+          bash db/tests/upgrade/0137_direct_price_security.sh
+          bash -n db/tests/upgrade/0138_price_basis/populated.sh
+          bash db/tests/upgrade/0138_price_basis/populated.sh
