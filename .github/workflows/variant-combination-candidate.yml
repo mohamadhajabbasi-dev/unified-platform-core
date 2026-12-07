@@ -34,3 +34,7 @@ jobs:
           p < db/tests/0133_typed_catalog_attributes.sql
           p < db/tests/0135_catalog_option_retirement.sql
           p < db/tests/0138_persistent_price_basis.sql
+          sed '$s/^ROLLBACK;$/COMMIT;/' experiments/variant-combination/test.sql > "$RUNNER_TEMP/identity-committed.sql"
+          grep -q '^COMMIT;$' "$RUNNER_TEMP/identity-committed.sql"
+          p < "$RUNNER_TEMP/identity-committed.sql"
+          bash experiments/variant-combination/races.sh

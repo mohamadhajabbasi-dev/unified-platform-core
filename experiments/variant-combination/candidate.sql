@@ -34,6 +34,7 @@ CREATE FUNCTION catalog.guard_variant_identity_row() RETURNS trigger
 LANGUAGE plpgsql SECURITY INVOKER SET search_path=pg_catalog AS $fn$
 DECLARE t uuid; p uuid; configured boolean;
 BEGIN
+ IF iam.current_tenant_id() IS NOT NULL AND current_setting('transaction_isolation')<>'read committed' THEN RAISE EXCEPTION 'READ COMMITTED required for variant identity serialization' USING ERRCODE='25000'; END IF;
  IF TG_OP='INSERT' THEN t:=NEW.tenant_id; p:=NEW.product_id; ELSE t:=OLD.tenant_id; p:=OLD.product_id; END IF;
  PERFORM pg_advisory_xact_lock(hashtextextended(jsonb_build_array('catalog-product-identity',t,p)::text,0));
  SELECT EXISTS(SELECT 1 FROM catalog.product_identity_attributes a WHERE a.tenant_id=t AND a.product_id=p) INTO configured;
@@ -107,7 +108,19 @@ END $fn$;
 ALTER FUNCTION catalog.configure_product_identity(uuid,uuid[]) OWNER TO upc_attribute_executor;
 REVOKE ALL ON FUNCTION catalog.configure_product_identity(uuid,uuid[]) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION catalog.configure_product_identity(uuid,uuid[]) TO upc_runtime;
-CREATE TRIGGER product_identity_audit AFTER INSERT ON catalog.product_identity_attributes FOR EACH ROW EXECUTE FUNCTION ops.record_dossier_change();
+-- Reuse the canonical audit relation and existing audit writer role;
+-- the specific entity ID is the product rather than a tenant fallback.
+CREATE FUNCTION ops.record_product_identity_change() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $fn$
+DECLARE t uuid:=iam.current_tenant_id(); actor uuid:=iam.current_user_id();
+BEGIN
+ IF t IS NULL OR actor IS NULL OR NEW.tenant_id IS DISTINCT FROM t THEN RAISE EXCEPTION 'Identity audit actor/scope required' USING ERRCODE='42501'; END IF;
+ INSERT INTO ops.audit_events(tenant_id,actor_user_id,event_type,entity_type,entity_id) VALUES(t,actor,'insert','catalog.product_identity_attributes',NEW.product_id);
+ RETURN NULL;
+END $fn$;
+ALTER FUNCTION ops.record_product_identity_change() OWNER TO upc_audit_writer;
+REVOKE ALL ON FUNCTION ops.record_product_identity_change() FROM PUBLIC;
+CREATE TRIGGER product_identity_audit AFTER INSERT ON catalog.product_identity_attributes FOR EACH ROW EXECUTE FUNCTION ops.record_product_identity_change();
 CREATE FUNCTION catalog.create_identity_variant(p_product uuid,p_sku text,p_name text,p_values jsonb) RETURNS uuid
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $fn$
 DECLARE t uuid:=iam.current_tenant_id(); v uuid:=gen_random_uuid(); a record; n integer; signature jsonb;
