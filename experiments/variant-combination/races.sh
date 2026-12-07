@@ -121,3 +121,54 @@ then cat "$tmp/isolation"; echo 'FAIL stale snapshot direct variant insert'; exi
 grep -q '25000:.*READ COMMITTED required' "$tmp/isolation" || { cat "$tmp/isolation"; exit 1; }
 [[ "$(p -c "SELECT count(*) FROM ops.audit_events WHERE tenant_id='$t' AND entity_type='catalog.product_identity_attributes' AND entity_id='$product'")" == 2 ]]
 echo 'PASS stale snapshot rejected; identity audit anchored to canonical product'
+
+# Parent deactivation wins over variant creation. The creator must see the
+# committed inactive product, not the snapshot at request entry.
+p >"$tmp/holder" 2>&1 <<SQL &
+SET application_name='identity_holder';
+SET SESSION AUTHORIZATION upc_master_write_b;
+BEGIN;
+UPDATE catalog.products SET is_active=false WHERE product_id='$product';
+SELECT pg_sleep(5);
+COMMIT;
+SQL
+holder=$!; holder_ready
+p >"$tmp/waiter" 2>&1 <<SQL &
+\set VERBOSITY verbose
+SET application_name='identity_waiter';
+SET SESSION AUTHORIZATION upc_master_write_b;
+BEGIN;
+SET LOCAL statement_timeout='40s';
+SELECT catalog.create_identity_variant('$product','race-inactive','Inactive',jsonb_build_object('$color','White','$weight','4'));
+COMMIT;
+SQL
+waiter=$!; waiter_blocked
+wait "$holder" || { cat "$tmp/holder"; exit 1; }
+if wait "$waiter"; then cat "$tmp/waiter"; echo 'FAIL inactive parent creator admitted'; exit 1; fi
+grep -q '23503:.*Identity product unavailable' "$tmp/waiter" || { cat "$tmp/waiter"; exit 1; }
+[[ "$(p -c "SELECT count(*) FROM catalog.variants WHERE tenant_id='$t' AND sku='race-inactive'")" == 0 ]]
+p -c "SET SESSION AUTHORIZATION upc_master_write_b; UPDATE catalog.products SET is_active=true WHERE product_id='$product'"
+echo 'PASS actual parent deactivation vs creation; committed inactive state enforced without new variant'
+# Revocation of paid entitlement for already configured product is not an
+# exemption for the pre-existing direct mutable-column writer.
+p <<SQL
+BEGIN;
+SET SESSION AUTHORIZATION upc_master_write_admin;
+SELECT platform.record_module_decision('$t','catalog',false,NULL,'Synthetic revoke after configured identity');
+COMMIT;
+RESET SESSION AUTHORIZATION;
+SQL
+facts >"$tmp/denied-before"
+if p >"$tmp/denied" 2>&1 <<SQL
+\set VERBOSITY verbose
+SET SESSION AUTHORIZATION upc_master_write_b;
+UPDATE catalog.variants SET name='Denied change' WHERE variant_id='$v';
+SQL
+then
+ # Existing RLS may hide the row instead of raising; either way no mutation.
+ facts >"$tmp/denied-after"; cmp "$tmp/denied-before" "$tmp/denied-after"
+else
+ grep -q '42501:' "$tmp/denied" || { cat "$tmp/denied"; exit 1; }
+fi
+facts >"$tmp/denied-after"; cmp "$tmp/denied-before" "$tmp/denied-after"
+echo 'PASS direct configured variant mutation denied after module revoke'

@@ -32,14 +32,20 @@ CREATE POLICY variant_identity_create ON catalog.variants FOR INSERT TO upc_attr
 -- product-scoped lock at the actual mutation boundary.
 CREATE FUNCTION catalog.guard_variant_identity_row() RETURNS trigger
 LANGUAGE plpgsql SECURITY INVOKER SET search_path=pg_catalog AS $fn$
-DECLARE t uuid; p uuid; configured boolean;
+DECLARE t uuid; p uuid; configured boolean; tenant_writer boolean:=pg_has_role(current_user,'upc_runtime','MEMBER') OR current_user='upc_attribute_executor';
 BEGIN
- IF iam.current_tenant_id() IS NOT NULL AND current_setting('transaction_isolation')<>'read committed' THEN RAISE EXCEPTION 'READ COMMITTED required for variant identity serialization' USING ERRCODE='25000'; END IF;
+ IF tenant_writer AND current_setting('transaction_isolation')<>'read committed' THEN RAISE EXCEPTION 'READ COMMITTED required for variant identity serialization' USING ERRCODE='25000'; END IF;
  IF TG_OP='INSERT' THEN t:=NEW.tenant_id; p:=NEW.product_id; ELSE t:=OLD.tenant_id; p:=OLD.product_id; END IF;
  PERFORM pg_advisory_xact_lock(hashtextextended(jsonb_build_array('catalog-product-identity',t,p)::text,0));
+ IF tenant_writer AND (t IS DISTINCT FROM iam.current_tenant_id() OR iam.has_permission('catalog.read') IS DISTINCT FROM true OR iam.has_permission('catalog.write') IS DISTINCT FROM true OR platform.module_enabled('catalog') IS DISTINCT FROM true) THEN RAISE EXCEPTION 'Variant identity access denied after lock' USING ERRCODE='42501'; END IF;
  SELECT EXISTS(SELECT 1 FROM catalog.product_identity_attributes a WHERE a.tenant_id=t AND a.product_id=p) INTO configured;
+ IF configured AND tenant_writer AND platform.has_paid_entitlement('catalog') IS DISTINCT FROM true THEN RAISE EXCEPTION 'Configured variant requires paid catalog entitlement' USING ERRCODE='42501'; END IF;
  IF TG_OP='INSERT' THEN
   IF configured AND current_user<>'upc_attribute_executor' THEN RAISE EXCEPTION 'Configured identity requires atomic variant creation' USING ERRCODE='42501'; END IF;
+  RETURN NEW;
+ END IF;
+ IF TG_OP='UPDATE' AND (OLD.tenant_id,OLD.product_id,OLD.variant_id) IS NOT DISTINCT FROM (NEW.tenant_id,NEW.product_id,NEW.variant_id) THEN
+  IF configured AND NOT OLD.is_active AND NEW.is_active AND NOT EXISTS(SELECT 1 FROM catalog.products x WHERE x.tenant_id=t AND x.product_id=p AND x.is_active) THEN RAISE EXCEPTION 'Cannot reactivate variant of inactive configured product' USING ERRCODE='23514'; END IF;
   RETURN NEW;
  END IF;
  IF configured THEN RAISE EXCEPTION 'Configured variant identity is immutable' USING ERRCODE='23514'; END IF;
@@ -51,7 +57,21 @@ BEGIN
  RETURN NEW;
 END $fn$;
 REVOKE ALL ON FUNCTION catalog.guard_variant_identity_row() FROM PUBLIC;
-CREATE TRIGGER a_variant_identity_row_guard BEFORE INSERT OR UPDATE OF tenant_id,product_id,variant_id OR DELETE ON catalog.variants FOR EACH ROW EXECUTE FUNCTION catalog.guard_variant_identity_row();
+CREATE TRIGGER a_variant_identity_row_guard BEFORE INSERT OR UPDATE OR DELETE ON catalog.variants FOR EACH ROW EXECUTE FUNCTION catalog.guard_variant_identity_row();
+-- Product activation participates in the same serialization. No automatic
+-- cascade or reassignment; existing variant/price/order rows stay untouched.
+CREATE FUNCTION catalog.guard_product_identity_activity() RETURNS trigger
+LANGUAGE plpgsql SECURITY INVOKER SET search_path=pg_catalog AS $fn$
+DECLARE tenant_writer boolean:=pg_has_role(current_user,'upc_runtime','MEMBER');
+BEGIN
+ IF OLD.is_active IS NOT DISTINCT FROM NEW.is_active THEN RETURN NEW; END IF;
+ IF tenant_writer AND current_setting('transaction_isolation')<>'read committed' THEN RAISE EXCEPTION 'READ COMMITTED required for product identity serialization' USING ERRCODE='25000'; END IF;
+ PERFORM pg_advisory_xact_lock(hashtextextended(jsonb_build_array('catalog-product-identity',OLD.tenant_id,OLD.product_id)::text,0));
+ IF tenant_writer AND (OLD.tenant_id IS DISTINCT FROM iam.current_tenant_id() OR iam.has_permission('catalog.read') IS DISTINCT FROM true OR iam.has_permission('catalog.write') IS DISTINCT FROM true OR platform.module_enabled('catalog') IS DISTINCT FROM true OR platform.has_paid_entitlement('catalog') IS DISTINCT FROM true) THEN RAISE EXCEPTION 'Product activity access denied after lock' USING ERRCODE='42501'; END IF;
+ RETURN NEW;
+END $fn$;
+REVOKE ALL ON FUNCTION catalog.guard_product_identity_activity() FROM PUBLIC;
+CREATE TRIGGER a_product_identity_activity_guard BEFORE UPDATE OF is_active ON catalog.products FOR EACH ROW EXECUTE FUNCTION catalog.guard_product_identity_activity();
 CREATE FUNCTION catalog.guard_identity_assignment() RETURNS trigger
 LANGUAGE plpgsql SECURITY INVOKER SET search_path=pg_catalog AS $fn$
 DECLARE t uuid; v uuid; p uuid; a uuid;

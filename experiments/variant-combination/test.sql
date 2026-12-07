@@ -69,6 +69,13 @@ BEGIN
  nv:=catalog.create_identity_variant(p,'new-combo','Unique combination',jsonb_build_object(c::text,'Black',weight::text,'2.00'));
  IF (SELECT count(*) FROM catalog.variant_attribute_values WHERE variant_id=nv)<>2 THEN RAISE EXCEPTION 'FAIL new canonical assignments'; END IF;
  UPDATE catalog.variants SET is_active=false WHERE variant_id=nv;
+ UPDATE catalog.products SET is_active=false WHERE product_id=p;
+ BEGIN PERFORM catalog.create_identity_variant(p,'inactive-product','Inactive product',jsonb_build_object(c::text,'White',weight::text,'2')); RAISE EXCEPTION 'FAIL create under inactive product'; EXCEPTION WHEN foreign_key_violation THEN NULL; END;
+ BEGIN UPDATE catalog.variants SET is_active=true WHERE variant_id=nv; RAISE EXCEPTION 'FAIL inactive parent reactivation'; EXCEPTION WHEN check_violation THEN NULL; END;
+ UPDATE catalog.products SET is_active=true WHERE product_id=p;
+ UPDATE catalog.variants SET is_active=true WHERE variant_id=nv;
+ UPDATE catalog.variants SET is_active=false WHERE variant_id=nv;
+ IF EXISTS(SELECT 1 FROM catalog.variants WHERE sku='inactive-product') THEN RAISE EXCEPTION 'FAIL inactive product created row'; END IF;
  BEGIN PERFORM catalog.create_identity_variant(p,'inactive-duplicate','Duplicate inactive',jsonb_build_object(c::text,'Black',weight::text,'2')); RAISE EXCEPTION 'FAIL inactive identity reused'; EXCEPTION WHEN unique_violation THEN NULL; END;
  INSERT INTO catalog.products(tenant_id,name,kind) VALUES(t,'Separate identity product','physical') RETURNING product_id INTO p2;
  PERFORM catalog.configure_product_identity(p2,ARRAY[c,weight]);
