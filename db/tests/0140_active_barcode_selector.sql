@@ -62,54 +62,54 @@ RESET SESSION AUTHORIZATION;
 -- Test-only temporal fixture: move the synthetic paid term into the past.
 -- Savepoint restores every financial fact; no runtime grant or policy is altered.
 SAVEPOINT own_alias_expiry;
-DO $ DECLARE d date:=(statement_timestamp() AT TIME ZONE 'UTC')::date; BEGIN
+DO $expiry$ DECLARE d date:=(statement_timestamp() AT TIME ZONE 'UTC')::date; BEGIN
  UPDATE platform.subscriptions SET service_dates=daterange(d-30,d,'[)')
  WHERE tenant_id='e1400000-0000-4000-8000-000000000002' AND request_key='barcode-pair-initial';
  IF NOT FOUND THEN RAISE EXCEPTION 'FAIL expired own-alias fixture'; END IF;
-END $;
+END $expiry$;
 SET SESSION AUTHORIZATION upc_barcode_pair_b;
-DO $ BEGIN
+DO $expiry$ BEGIN
  IF platform.has_paid_entitlement('catalog') OR NOT platform.module_enabled('catalog')
  OR NOT EXISTS(SELECT 1 FROM catalog.variant_label_by_barcode('001Ab') WHERE product_active AND variant_active)
  OR EXISTS(SELECT 1 FROM catalog.active_variant_label_by_barcode('001Ab'))
  THEN RAISE EXCEPTION 'FAIL expired own alias vs historical read'; END IF;
-END $;
+END $expiry$;
 RESET SESSION AUTHORIZATION;
 SET SESSION AUTHORIZATION upc_barcode_pair_admin;
-DO $ DECLARE t uuid:='e1400000-0000-4000-8000-000000000002'; d date:=(statement_timestamp() AT TIME ZONE 'UTC')::date; s uuid; i uuid; BEGIN
+DO $expiry$ DECLARE t uuid:='e1400000-0000-4000-8000-000000000002'; d date:=(statement_timestamp() AT TIME ZONE 'UTC')::date; s uuid; i uuid; BEGIN
  s:=platform.create_subscription(t,'barcode-pair-own-renewal',d,d+30,'Synthetic renewal',1000,'IRR');
  PERFORM platform.specify_purchased_module(t,s,'catalog');
  i:=platform.issue_subscription_invoice(t,s,d+7);
-END $;
+END $expiry$;
 RESET SESSION AUTHORIZATION;
 SET SESSION AUTHORIZATION upc_barcode_pair_b;
-DO $ BEGIN
+DO $expiry$ BEGIN
  IF platform.has_paid_entitlement('catalog')
  OR NOT EXISTS(SELECT 1 FROM catalog.variant_label_by_barcode('001Ab'))
  OR EXISTS(SELECT 1 FROM catalog.active_variant_label_by_barcode('001Ab')) THEN RAISE EXCEPTION 'FAIL unpaid own alias'; END IF;
-END $;
+END $expiry$;
 RESET SESSION AUTHORIZATION;
 SET SESSION AUTHORIZATION upc_barcode_pair_admin;
-DO $ DECLARE t uuid:='e1400000-0000-4000-8000-000000000002'; d date:=(statement_timestamp() AT TIME ZONE 'UTC')::date; s uuid; i uuid; BEGIN
+DO $expiry$ DECLARE t uuid:='e1400000-0000-4000-8000-000000000002'; d date:=(statement_timestamp() AT TIME ZONE 'UTC')::date; s uuid; i uuid; BEGIN
  s:=platform.create_subscription(t,'barcode-pair-own-renewal',d,d+30,'Synthetic renewal',1000,'IRR');
  i:=platform.issue_subscription_invoice(t,s,d+7);
  PERFORM platform.record_billing_payment(t,i,'synthetic','platform','barcode-pair-own-renewal-paid-b',1000,'IRR',clock_timestamp());
-END $;
+END $expiry$;
 RESET SESSION AUTHORIZATION;
 SET SESSION AUTHORIZATION upc_barcode_pair_b;
-DO $ BEGIN
+DO $expiry$ BEGIN
  IF NOT platform.has_paid_entitlement('catalog')
  OR NOT EXISTS(SELECT 1 FROM catalog.active_variant_label_by_barcode('001Ab') WHERE variant_id='e1400001-0000-4000-8000-000000000002')
  OR (SELECT to_jsonb(x) FROM catalog.active_variant_label_by_barcode('001Ab') x) IS DISTINCT FROM (SELECT to_jsonb(x) FROM catalog.variant_label_by_barcode('001Ab') x)
  THEN RAISE EXCEPTION 'FAIL own alias paid renewal'; END IF;
-END $;
+END $expiry$;
 RESET SESSION AUTHORIZATION;
 ROLLBACK TO SAVEPOINT own_alias_expiry;
 RELEASE SAVEPOINT own_alias_expiry;
 \echo PASS own historical barcode denied operationally at expiry and unpaid renewal; same alias available after payment
 RESET SESSION AUTHORIZATION;
 SET SESSION AUTHORIZATION upc_barcode_pair_a;
-DO $ BEGIN
+DO $$ BEGIN
  IF platform.has_paid_entitlement('catalog') OR NOT platform.module_enabled('catalog')
  OR EXISTS(SELECT 1 FROM catalog.active_variant_label_by_barcode('001Ab')) THEN RAISE EXCEPTION 'FAIL expired/foreign fixture'; END IF;
 END $$;
