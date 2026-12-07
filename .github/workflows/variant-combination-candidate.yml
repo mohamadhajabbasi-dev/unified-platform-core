@@ -38,3 +38,32 @@ jobs:
           grep -q '^COMMIT;$' "$RUNNER_TEMP/identity-committed.sql"
           p < "$RUNNER_TEMP/identity-committed.sql"
           bash experiments/variant-combination/races.sh
+
+  identity-populated:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: upc_greenfield_test
+          POSTGRES_HOST_AUTH_METHOD: trust
+        options: >-
+          --health-cmd "pg_isready -U postgres -d upc_greenfield_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - run: python3 db/check_migrations.py
+      - name: Populated committed identity upgrade
+        env:
+          PG_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          set -euo pipefail
+          bash db/ci/apply_migrations.sh 0135_catalog_option_retirement.sql
+          bash db/tests/upgrade/0136_temporal_bulk_pricing.sh
+          bash db/tests/upgrade/0137_direct_price_security.sh
+          bash db/tests/upgrade/0138_price_basis/populated.sh
+          bash -n experiments/variant-combination/populated.sh
+          bash experiments/variant-combination/populated.sh
