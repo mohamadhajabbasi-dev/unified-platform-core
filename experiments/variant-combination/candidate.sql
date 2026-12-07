@@ -32,7 +32,7 @@ CREATE POLICY variant_identity_create ON catalog.variants FOR INSERT TO upc_attr
 -- product-scoped lock at the actual mutation boundary.
 CREATE FUNCTION catalog.guard_variant_identity_row() RETURNS trigger
 LANGUAGE plpgsql SECURITY INVOKER SET search_path=pg_catalog AS $fn$
-DECLARE t uuid; p uuid; configured boolean; tenant_writer boolean:=pg_has_role(current_user,'upc_runtime','MEMBER') OR current_user='upc_attribute_executor';
+DECLARE t uuid; p uuid; configured boolean; tenant_writer boolean:=(pg_has_role(current_user,'upc_runtime','MEMBER') AND NOT EXISTS(SELECT 1 FROM pg_roles WHERE rolname=current_user AND rolsuper)) OR current_user='upc_attribute_executor';
 BEGIN
  IF tenant_writer AND current_setting('transaction_isolation')<>'read committed' THEN RAISE EXCEPTION 'READ COMMITTED required for variant identity serialization' USING ERRCODE='25000'; END IF;
  IF TG_OP='INSERT' THEN t:=NEW.tenant_id; p:=NEW.product_id; ELSE t:=OLD.tenant_id; p:=OLD.product_id; END IF;
@@ -62,7 +62,7 @@ CREATE TRIGGER a_variant_identity_row_guard BEFORE INSERT OR UPDATE OR DELETE ON
 -- cascade or reassignment; existing variant/price/order rows stay untouched.
 CREATE FUNCTION catalog.guard_product_identity_activity() RETURNS trigger
 LANGUAGE plpgsql SECURITY INVOKER SET search_path=pg_catalog AS $fn$
-DECLARE tenant_writer boolean:=pg_has_role(current_user,'upc_runtime','MEMBER');
+DECLARE tenant_writer boolean:=(pg_has_role(current_user,'upc_runtime','MEMBER') AND NOT EXISTS(SELECT 1 FROM pg_roles WHERE rolname=current_user AND rolsuper));
 BEGIN
  IF OLD.is_active IS NOT DISTINCT FROM NEW.is_active THEN RETURN NEW; END IF;
  IF tenant_writer AND current_setting('transaction_isolation')<>'read committed' THEN RAISE EXCEPTION 'READ COMMITTED required for product identity serialization' USING ERRCODE='25000'; END IF;
