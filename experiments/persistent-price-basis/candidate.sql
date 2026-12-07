@@ -20,6 +20,7 @@ CREATE TABLE catalog.price_basis_rules(
  rounding_quantum numeric(20,4) NOT NULL CHECK(rounding_quantum>0 AND rounding_quantum<>'NaN'::numeric),
  revision bigint NOT NULL DEFAULT 1 CHECK(revision>0),
  is_active boolean NOT NULL DEFAULT true,
+ tier_rules jsonb NOT NULL DEFAULT '{}'::jsonb CHECK(jsonb_typeof(tier_rules)='object'),
  PRIMARY KEY(tenant_id,variant_id,target_list_id,revision),
  FOREIGN KEY(tenant_id,variant_id) REFERENCES catalog.variants(tenant_id,variant_id),
  FOREIGN KEY(tenant_id,target_list_id) REFERENCES catalog.price_lists(tenant_id,price_list_id),
@@ -92,13 +93,51 @@ BEGIN
  IF old.revision<>p_expected_revision THEN RAISE EXCEPTION 'Stale rule revision' USING ERRCODE='22023'; END IF;
  IF (old.is_active,old.adjustment_kind,old.delta,old.rounding_quantum) IS NOT DISTINCT FROM (p_active,p_kind,p_delta,p_quantum) THEN RETURN old.revision; END IF;
  IF p_active AND NOT EXISTS(SELECT 1 FROM catalog.variants v JOIN catalog.products p USING(tenant_id,product_id) JOIN catalog.price_lists target ON target.tenant_id=v.tenant_id AND target.price_list_id=old.target_list_id JOIN catalog.price_lists basis ON basis.tenant_id=v.tenant_id AND basis.price_list_id=old.basis_list_id WHERE v.tenant_id=t AND v.variant_id=p_variant AND v.is_active AND p.is_active AND target.is_active AND basis.is_active AND basis.list_key='original' AND target.currency=basis.currency) THEN RAISE EXCEPTION 'Rule references unavailable' USING ERRCODE='22023'; END IF;
- INSERT INTO catalog.price_basis_rules(tenant_id,variant_id,target_list_id,basis_list_id,adjustment_kind,delta,rounding_quantum,revision,is_active)
- VALUES(t,p_variant,old.target_list_id,old.basis_list_id,p_kind,p_delta,p_quantum,old.revision+1,p_active);
+ INSERT INTO catalog.price_basis_rules(tenant_id,variant_id,target_list_id,basis_list_id,adjustment_kind,delta,rounding_quantum,revision,is_active,tier_rules)
+ VALUES(t,p_variant,old.target_list_id,old.basis_list_id,p_kind,p_delta,p_quantum,old.revision+1,p_active,old.tier_rules);
  RETURN old.revision+1;
 END $fn$;
 ALTER FUNCTION catalog.revise_price_basis_rule(uuid,text,bigint,boolean,text,numeric,numeric) OWNER TO upc_pricing_executor;
 REVOKE ALL ON FUNCTION catalog.revise_price_basis_rule(uuid,text,bigint,boolean,text,numeric,numeric) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION catalog.revise_price_basis_rule(uuid,text,bigint,boolean,text,numeric,numeric) TO upc_runtime;
+-- Explicit per-quantity-range formula metadata; no automatic/default commercial
+-- tier policy. Ranges are taken from the canonical wholesale price tiers.
+-- Empty object explicitly removes automatic tier formulas, not tier facts.
+CREATE FUNCTION catalog.configure_price_basis_tiers(p_variant uuid,p_expected_revision bigint,p_wholesale_price uuid,p_rules jsonb) RETURNS bigint
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $fn$
+DECLARE t uuid:=iam.current_tenant_id(); old catalog.price_basis_rules%ROWTYPE; prior catalog.price_basis_rules%ROWTYPE; q record; item jsonb; delta_value numeric;
+ ceiling constant numeric:=9999999999999999.9999;
+BEGIN
+ IF t IS NULL OR iam.has_permission('catalog.read') IS DISTINCT FROM true OR iam.has_permission('catalog.price.write') IS DISTINCT FROM true OR platform.module_enabled('catalog') IS DISTINCT FROM true OR platform.has_paid_entitlement('catalog') IS DISTINCT FROM true THEN RAISE EXCEPTION 'Price rule access denied' USING ERRCODE='42501'; END IF;
+ IF current_setting('transaction_isolation')<>'read committed' THEN RAISE EXCEPTION 'READ COMMITTED required' USING ERRCODE='25000'; END IF;
+ IF p_variant IS NULL OR p_wholesale_price IS NULL OR p_expected_revision IS NULL OR p_expected_revision<1 OR p_expected_revision=9223372036854775807 OR jsonb_typeof(p_rules) IS DISTINCT FROM 'object' THEN RAISE EXCEPTION 'Invalid tier configuration' USING ERRCODE='22023'; END IF;
+ PERFORM catalog.lock_prices(t);
+ IF t IS DISTINCT FROM iam.current_tenant_id() OR iam.has_permission('catalog.read') IS DISTINCT FROM true OR iam.has_permission('catalog.price.write') IS DISTINCT FROM true OR platform.module_enabled('catalog') IS DISTINCT FROM true OR platform.has_paid_entitlement('catalog') IS DISTINCT FROM true THEN RAISE EXCEPTION 'Price rule access denied after lock' USING ERRCODE='42501'; END IF;
+ SELECT b.* INTO old FROM catalog.price_basis_rules b JOIN catalog.price_lists l ON l.tenant_id=b.tenant_id AND l.price_list_id=b.target_list_id
+ WHERE b.tenant_id=t AND b.variant_id=p_variant AND l.list_key='wholesale' ORDER BY b.revision DESC LIMIT 1;
+ IF NOT FOUND OR NOT old.is_active THEN RAISE EXCEPTION 'Active wholesale formula required' USING ERRCODE='22023'; END IF;
+ SELECT * INTO prior FROM catalog.price_basis_rules WHERE tenant_id=t AND variant_id=p_variant AND target_list_id=old.target_list_id AND revision=p_expected_revision;
+ IF NOT FOUND THEN RAISE EXCEPTION 'Unknown expected revision' USING ERRCODE='22023'; END IF;
+ IF NOT EXISTS(SELECT 1 FROM catalog.price_entries e JOIN catalog.price_lists l USING(tenant_id,price_list_id) JOIN catalog.variants v USING(tenant_id,variant_id) JOIN catalog.products p ON p.tenant_id=v.tenant_id AND p.product_id=v.product_id WHERE e.tenant_id=t AND e.variant_id=p_variant AND e.price_id=p_wholesale_price AND e.price_list_id=old.target_list_id AND l.is_active AND v.is_active AND p.is_active AND (upper_inf(e.valid_during) OR upper(e.valid_during)>transaction_timestamp())) THEN RAISE EXCEPTION 'Expected wholesale price unavailable' USING ERRCODE='22023'; END IF;
+ IF p_rules<>'{}'::jsonb THEN
+  IF (SELECT count(*) FROM jsonb_object_keys(p_rules))<>(SELECT count(*) FROM catalog.price_quantity_tiers WHERE tenant_id=t AND price_id=p_wholesale_price) THEN RAISE EXCEPTION 'Explicit tier formulas must cover every range' USING ERRCODE='22023'; END IF;
+  FOR q IN SELECT quantity_range FROM catalog.price_quantity_tiers WHERE tenant_id=t AND price_id=p_wholesale_price LOOP
+   item:=p_rules->q.quantity_range::text;
+   IF jsonb_typeof(item) IS DISTINCT FROM 'object' OR NOT (item ?& ARRAY['kind','delta']) OR (SELECT count(*) FROM jsonb_object_keys(item))<>2 OR jsonb_typeof(item->'kind') IS DISTINCT FROM 'string' OR item->>'kind' NOT IN ('fixed','percent') OR jsonb_typeof(item->'delta') IS DISTINCT FROM 'number' THEN RAISE EXCEPTION 'Invalid explicit tier formula' USING ERRCODE='22023'; END IF;
+   delta_value:=(item->>'delta')::numeric;
+   IF abs(delta_value)>ceiling OR delta_value<>round(delta_value,4) THEN RAISE EXCEPTION 'Tier formula delta out of range' USING ERRCODE='22023'; END IF;
+  END LOOP;
+ END IF;
+ IF old.revision=p_expected_revision+1 AND old.tier_rules=p_rules AND (old.is_active,old.adjustment_kind,old.delta,old.rounding_quantum) IS NOT DISTINCT FROM (prior.is_active,prior.adjustment_kind,prior.delta,prior.rounding_quantum) THEN RETURN old.revision; END IF;
+ IF old.revision<>p_expected_revision THEN RAISE EXCEPTION 'Stale rule revision' USING ERRCODE='22023'; END IF;
+ IF old.tier_rules=p_rules THEN RETURN old.revision; END IF;
+ INSERT INTO catalog.price_basis_rules(tenant_id,variant_id,target_list_id,basis_list_id,adjustment_kind,delta,rounding_quantum,revision,is_active,tier_rules)
+ VALUES(t,p_variant,old.target_list_id,old.basis_list_id,old.adjustment_kind,old.delta,old.rounding_quantum,old.revision+1,old.is_active,p_rules);
+ RETURN old.revision+1;
+END $fn$;
+ALTER FUNCTION catalog.configure_price_basis_tiers(uuid,bigint,uuid,jsonb) OWNER TO upc_pricing_executor;
+REVOKE ALL ON FUNCTION catalog.configure_price_basis_tiers(uuid,bigint,uuid,jsonb) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION catalog.configure_price_basis_tiers(uuid,bigint,uuid,jsonb) TO upc_runtime;
 -- Command receipts are not a price master: only immutable input and successor IDs.
 -- There is no generic pricing-command receipt in the existing schema. Keep it
 -- private to the established NOLOGIN executor and commit it with the price write.
@@ -127,7 +166,8 @@ CREATE POLICY price_basis_executor_tier ON catalog.price_quantity_tiers FOR INSE
 -- all actual temporal price mutations to the existing canonical 0136 writer.
 CREATE FUNCTION catalog.adjust_configured_price_batch(p_request_id uuid,p_expected_original_ids uuid[],p_kind text,p_delta numeric,p_currency text,p_quantum numeric,p_at timestamptz,p_tier_amounts jsonb DEFAULT NULL)
 RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $fn$
-DECLARE t uuid:=iam.current_tenant_id(); base_id uuid; e record; r record; target_id uuid; expanded uuid[]:=p_expected_original_ids; rules jsonb:='{}'::jsonb; payload jsonb; receipt catalog.price_basis_batch_receipts%ROWTYPE; result jsonb;
+DECLARE t uuid:=iam.current_tenant_id(); base_id uuid; e record; r record; target_id uuid; expanded uuid[]:=p_expected_original_ids; rules jsonb:='{}'::jsonb; payload jsonb; receipt catalog.price_basis_batch_receipts%ROWTYPE; result jsonb; effective_tiers jsonb:=coalesce(p_tier_amounts,'{}'::jsonb); q record; item jsonb; base_amount numeric; raw_amount numeric; remainder numeric; tier_value numeric;
+ ceiling constant numeric:=9999999999999999.9999;
 BEGIN
  IF t IS NULL OR iam.has_permission('catalog.read') IS DISTINCT FROM true OR iam.has_permission('catalog.price.write') IS DISTINCT FROM true OR platform.module_enabled('catalog') IS DISTINCT FROM true OR platform.has_paid_entitlement('catalog') IS DISTINCT FROM true THEN RAISE EXCEPTION 'Price rule access denied' USING ERRCODE='42501'; END IF;
  IF current_setting('transaction_isolation')<>'read committed' THEN RAISE EXCEPTION 'READ COMMITTED required' USING ERRCODE='25000'; END IF;
@@ -146,24 +186,46 @@ BEGIN
   RETURN receipt.successor_ids;
  END IF;
  IF p_at<transaction_timestamp() THEN RAISE EXCEPTION 'New configured price request cannot be backdated' USING ERRCODE='22023'; END IF;
+ IF p_tier_amounts IS NOT NULL AND (jsonb_typeof(p_tier_amounts)<>'object' OR p_tier_amounts='{}'::jsonb) THEN RAISE EXCEPTION 'Invalid explicit tier amounts' USING ERRCODE='22023'; END IF;
+ IF p_kind IS NULL OR p_kind NOT IN ('fixed','percent') OR p_delta IS NULL OR p_delta=0 OR abs(p_delta)>ceiling OR p_delta<>round(p_delta,4) OR p_quantum IS NULL OR p_quantum<0.0001 OR p_quantum>ceiling OR p_quantum<>round(p_quantum,4) THEN RAISE EXCEPTION 'Invalid price adjustment request' USING ERRCODE='22023'; END IF;
  FOREACH base_id IN ARRAY p_expected_original_ids LOOP
   SELECT pe.*,l.currency INTO e FROM catalog.price_entries pe JOIN catalog.price_lists l USING(tenant_id,price_list_id)
    WHERE pe.tenant_id=t AND pe.price_id=base_id AND l.list_key='original' AND l.is_active;
   IF NOT FOUND OR e.currency IS DISTINCT FROM p_currency OR NOT (e.valid_during @> p_at) OR lower(e.valid_during)>=p_at THEN RAISE EXCEPTION 'Expected original unavailable or stale' USING ERRCODE='22023'; END IF;
-  FOR r IN SELECT b.*,l.is_active,l.currency,l.list_key FROM catalog.price_basis_rules b JOIN catalog.price_lists l ON l.tenant_id=b.tenant_id AND l.price_list_id=b.target_list_id
+  FOR r IN SELECT b.*,l.is_active AS target_active,l.currency,l.list_key FROM catalog.price_basis_rules b JOIN catalog.price_lists l ON l.tenant_id=b.tenant_id AND l.price_list_id=b.target_list_id
    WHERE b.tenant_id=t AND b.variant_id=e.variant_id AND b.is_active
      AND NOT EXISTS(SELECT 1 FROM catalog.price_basis_rules newer WHERE newer.tenant_id=b.tenant_id AND newer.variant_id=b.variant_id AND newer.target_list_id=b.target_list_id AND newer.revision>b.revision)
    ORDER BY b.target_list_id LOOP
-   IF r.basis_list_id IS DISTINCT FROM e.price_list_id OR r.rounding_quantum IS DISTINCT FROM p_quantum OR NOT r.is_active OR r.currency IS DISTINCT FROM p_currency OR r.list_key NOT IN ('discounted','colleague','wholesale')
+   IF r.basis_list_id IS DISTINCT FROM e.price_list_id OR r.rounding_quantum IS DISTINCT FROM p_quantum OR NOT r.target_active OR r.currency IS DISTINCT FROM p_currency OR r.list_key NOT IN ('discounted','colleague','wholesale')
    THEN RAISE EXCEPTION 'Persisted rule inconsistent with request' USING ERRCODE='22023'; END IF;
    SELECT pe.price_id INTO target_id FROM catalog.price_entries pe WHERE pe.tenant_id=t AND pe.variant_id=e.variant_id AND pe.price_list_id=r.target_list_id AND pe.valid_during @> p_at AND lower(pe.valid_during)<p_at;
    IF NOT FOUND THEN RAISE EXCEPTION 'Target period must cover effective instant' USING ERRCODE='22023'; END IF;
    IF target_id=ANY(expanded) OR cardinality(expanded)>=100 THEN RAISE EXCEPTION 'Duplicate or oversized expanded batch' USING ERRCODE='22023'; END IF;
+   IF r.tier_rules<>'{}'::jsonb THEN
+    IF r.list_key<>'wholesale' OR (SELECT count(*) FROM jsonb_object_keys(r.tier_rules))<>(SELECT count(*) FROM catalog.price_quantity_tiers WHERE tenant_id=t AND price_id=target_id) THEN RAISE EXCEPTION 'Configured tier ranges changed' USING ERRCODE='22023'; END IF;
+    -- Match 0136 rounding of the newly adjusted original; never round
+    -- an already rounded wholesale amount or silently derive a tier policy.
+    raw_amount:=CASE p_kind WHEN 'percent' THEN e.amount*(1+p_delta*0.01) ELSE e.amount+p_delta END;
+    IF raw_amount<0 OR raw_amount>ceiling THEN RAISE EXCEPTION 'Original basis out of range' USING ERRCODE='22023'; END IF;
+    remainder:=mod(raw_amount,p_quantum);
+    base_amount:=raw_amount-remainder+CASE WHEN remainder*2>=p_quantum THEN p_quantum ELSE 0 END;
+    IF base_amount>ceiling THEN RAISE EXCEPTION 'Original basis overflow' USING ERRCODE='22023'; END IF;
+    FOR q IN SELECT tier_id,quantity_range FROM catalog.price_quantity_tiers WHERE tenant_id=t AND price_id=target_id ORDER BY tier_id LOOP
+     item:=r.tier_rules->q.quantity_range::text;
+     IF item IS NULL THEN RAISE EXCEPTION 'Configured tier ranges changed' USING ERRCODE='22023'; END IF;
+     IF effective_tiers ? q.tier_id::text THEN RAISE EXCEPTION 'Manual amount conflicts with configured tier formula' USING ERRCODE='22023'; END IF;
+     raw_amount:=CASE item->>'kind' WHEN 'percent' THEN base_amount*(1+(item->>'delta')::numeric*0.01) ELSE base_amount+(item->>'delta')::numeric END;
+     IF raw_amount<0 OR raw_amount>ceiling THEN RAISE EXCEPTION 'Configured tier amount out of range' USING ERRCODE='22023'; END IF;
+     remainder:=mod(raw_amount,p_quantum);
+     tier_value:=raw_amount-remainder+CASE WHEN remainder*2>=p_quantum THEN p_quantum ELSE 0 END;
+     effective_tiers:=effective_tiers||jsonb_build_object(q.tier_id::text,tier_value);
+    END LOOP;
+   END IF;
    expanded:=array_append(expanded,target_id);
    rules:=rules||jsonb_build_object(target_id::text,jsonb_build_object('basis_price_id',base_id,'kind',r.adjustment_kind,'delta',r.delta));
   END LOOP;
  END LOOP;
- result:=catalog.adjust_price_batch(expanded,p_kind,p_delta,p_currency,p_quantum,p_at,NULLIF(rules,'{}'::jsonb),p_tier_amounts);
+ result:=catalog.adjust_price_batch(expanded,p_kind,p_delta,p_currency,p_quantum,p_at,NULLIF(rules,'{}'::jsonb),NULLIF(effective_tiers,'{}'::jsonb));
  INSERT INTO catalog.price_basis_batch_receipts(tenant_id,request_id,request_payload,successor_ids) VALUES(t,p_request_id,payload,result);
  RETURN result;
 END $fn$;
