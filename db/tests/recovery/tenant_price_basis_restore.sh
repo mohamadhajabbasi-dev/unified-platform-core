@@ -72,7 +72,7 @@ DO $seed$ DECLARE t uuid:=iam.current_tenant_id(); v uuid:='e1410000-0000-4000-8
  INSERT INTO catalog.price_lists(tenant_id,list_key,currency,name) VALUES(t,'discounted','IRR','Synthetic discount') RETURNING price_list_id INTO l;
  INSERT INTO catalog.price_entries(tenant_id,variant_id,price_list_id,amount,valid_during) VALUES(t,v,l,600000,tstzrange('2020-01-01',NULL,'[)'));
  PERFORM catalog.configure_price_basis_rule(v,'discounted','original','fixed',-100000,10000);
- result:=catalog.adjust_configured_price_batch('e1460000-0000-0000-0000-000000000041',ARRAY['e1420000-0000-0000-0000-000000000001'::uuid],'percent',10,'IRR',10000,transaction_timestamp());
+ result:=catalog.adjust_configured_price_batch('e1460000-0000-4000-8000-000000000041',ARRAY['e1420000-0000-4000-8000-000000000001'::uuid],'percent',10,'IRR',10000,transaction_timestamp());
  IF (SELECT count(*) FROM jsonb_object_keys(result))<>2 THEN RAISE EXCEPTION 'FAIL independent B receipt'; END IF;
 END $seed$;
 RESET SESSION AUTHORIZATION;
@@ -88,7 +88,7 @@ import csv,json,sys
 with open(sys.argv[1],newline="") as f: rows=list(csv.reader(f))
 assert len(rows)==1
 m=json.loads(rows[0][3])
-m[next(iter(m))]="e1420000-0000-0000-0000-000000000001"
+m[next(iter(m))]="e1420000-0000-4000-8000-000000000001"
 rows[0][3]=json.dumps(m)
 with open(sys.argv[2],"w",newline="") as f: csv.writer(f).writerows(rows)
 PY
@@ -168,13 +168,13 @@ echo 'PASS AC-10 price basis reconstruction: corruption/foreign scope/foreign JS
 # Re-exercise canonical replay, conflict, private receipt ACL and historical checkout.
 psql_db "$dst" <<'SQL'
 SET SESSION AUTHORIZATION upc_bulk_pair_b;
-DO $verify$ DECLARE v uuid:='e1410000-0000-0000-0000-000000000002'; c uuid:='e1430000-0000-0000-0000-000000000002'; w uuid:='e1440000-0000-0000-0000-000000000002'; t uuid:=iam.current_tenant_id(); base uuid; l uuid; at_time timestamptz; expected jsonb; actual jsonb; o sales.orders%ROWTYPE; BEGIN
+DO $verify$ DECLARE v uuid:='e1410000-0000-4000-8000-000000000002'; c uuid:='e1430000-0000-4000-8000-000000000002'; w uuid:='e1440000-0000-4000-8000-000000000002'; t uuid:=iam.current_tenant_id(); base uuid; l uuid; at_time timestamptz; expected jsonb; actual jsonb; o sales.orders%ROWTYPE; BEGIN
  SELECT lower(e.valid_during) INTO STRICT at_time FROM catalog.price_entries e JOIN catalog.price_lists pl USING(tenant_id,price_list_id) WHERE e.tenant_id=t AND e.variant_id=v AND pl.list_key='original' AND upper_inf(e.valid_during);
  SELECT e.price_id INTO STRICT base FROM catalog.price_entries e JOIN catalog.price_lists pl USING(tenant_id,price_list_id) WHERE e.tenant_id=t AND e.variant_id=v AND pl.list_key='original' AND upper(e.valid_during)=at_time;
  SELECT jsonb_object_agg(old.price_id::text,n.price_id) INTO expected FROM catalog.price_entries old JOIN catalog.price_entries n ON n.tenant_id=old.tenant_id AND n.variant_id=old.variant_id AND n.price_list_id=old.price_list_id AND lower(n.valid_during)=at_time WHERE old.tenant_id=t AND old.variant_id=v AND upper(old.valid_during)=at_time;
- actual:=catalog.adjust_configured_price_batch('e1460000-0000-0000-0000-000000000040',ARRAY[base],'percent',10,'IRR',10000,at_time);
+ actual:=catalog.adjust_configured_price_batch('e1460000-0000-4000-8000-000000000040',ARRAY[base],'percent',10,'IRR',10000,at_time);
  IF actual IS DISTINCT FROM expected OR (SELECT count(*) FROM jsonb_object_keys(actual))<>4 THEN RAISE EXCEPTION 'FAIL restored durable replay'; END IF;
- BEGIN PERFORM catalog.adjust_configured_price_batch('e1460000-0000-0000-0000-000000000040',ARRAY[base],'percent',11,'IRR',10000,at_time); RAISE EXCEPTION 'FAIL conflict accepted'; EXCEPTION WHEN invalid_parameter_value THEN IF SQLERRM<>'Conflicting price batch request ID' THEN RAISE; END IF; END;
+ BEGIN PERFORM catalog.adjust_configured_price_batch('e1460000-0000-4000-8000-000000000040',ARRAY[base],'percent',11,'IRR',10000,at_time); RAISE EXCEPTION 'FAIL conflict accepted'; EXCEPTION WHEN invalid_parameter_value THEN IF SQLERRM<>'Conflicting price batch request ID' THEN RAISE; END IF; END;
  BEGIN PERFORM count(*) FROM catalog.price_basis_batch_receipts; RAISE EXCEPTION 'FAIL private receipt readable'; EXCEPTION WHEN insufficient_privilege THEN NULL; END;
  IF (SELECT amount FROM catalog.quote_price(v,c,10,'in_person')) IS DISTINCT FROM 680000::numeric OR (SELECT count(*) FROM catalog.price_basis_rules)<>4 THEN RAISE EXCEPTION 'FAIL restored quote/rule scope'; END IF;
  SELECT price_list_id INTO STRICT l FROM catalog.price_lists WHERE list_key='original';
@@ -184,9 +184,9 @@ DO $verify$ DECLARE v uuid:='e1410000-0000-0000-0000-000000000002'; c uuid:='e14
 END $verify$;
 RESET SESSION AUTHORIZATION;
 SET SESSION AUTHORIZATION upc_bulk_pair_a;
-DO $verify$ DECLARE t uuid:=iam.current_tenant_id(); v uuid:='e1410000-0000-0000-0000-000000000001'; at_time timestamptz; actual jsonb; BEGIN
+DO $verify$ DECLARE t uuid:=iam.current_tenant_id(); v uuid:='e1410000-0000-4000-8000-000000000001'; at_time timestamptz; actual jsonb; BEGIN
  SELECT lower(e.valid_during) INTO STRICT at_time FROM catalog.price_entries e JOIN catalog.price_lists l USING(tenant_id,price_list_id) WHERE e.tenant_id=t AND e.variant_id=v AND l.list_key='original' AND upper_inf(e.valid_during);
- actual:=catalog.adjust_configured_price_batch('e1460000-0000-0000-0000-000000000041',ARRAY['e1420000-0000-0000-0000-000000000001'::uuid],'percent',10,'IRR',10000,at_time);
+ actual:=catalog.adjust_configured_price_batch('e1460000-0000-4000-8000-000000000041',ARRAY['e1420000-0000-4000-8000-000000000001'::uuid],'percent',10,'IRR',10000,at_time);
  IF (SELECT count(*) FROM jsonb_object_keys(actual))<>2 OR (SELECT count(*) FROM catalog.price_basis_rules)<>1 THEN RAISE EXCEPTION 'FAIL restored independent receipt'; END IF;
 END $verify$;
 RESET SESSION AUTHORIZATION;
