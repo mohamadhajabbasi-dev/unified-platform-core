@@ -166,12 +166,12 @@ CREATE POLICY price_basis_executor_tier ON catalog.price_quantity_tiers FOR INSE
 -- all actual temporal price mutations to the existing canonical 0136 writer.
 CREATE FUNCTION catalog.adjust_configured_price_batch(p_request_id uuid,p_expected_original_ids uuid[],p_kind text,p_delta numeric,p_currency text,p_quantum numeric,p_at timestamptz,p_tier_amounts jsonb DEFAULT NULL)
 RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $fn$
-DECLARE t uuid:=iam.current_tenant_id(); base_id uuid; e record; r record; target_id uuid; expanded uuid[]:=p_expected_original_ids; rules jsonb:='{}'::jsonb; payload jsonb; receipt catalog.price_basis_batch_receipts%ROWTYPE; result jsonb; effective_tiers jsonb:=coalesce(p_tier_amounts,'{}'::jsonb); q record; item jsonb; base_amount numeric; raw_amount numeric; remainder numeric; tier_value numeric;
+DECLARE t uuid:=iam.current_tenant_id(); base_id uuid; e record; r record; target_id uuid; expanded uuid[]:=p_expected_original_ids; rules jsonb:='{}'::jsonb; payload jsonb; receipt catalog.price_basis_batch_receipts%ROWTYPE; result jsonb; effective_tiers jsonb:=coalesce(p_tier_amounts,'{}'::jsonb); q record; item jsonb; base_amount numeric; raw_amount numeric; remainder numeric; tier_value numeric; group_ids uuid[]; chunk_ids uuid[]:=ARRAY[]::uuid[]; chunks jsonb:='[]'::jsonb; chunk jsonb; chunk_rules jsonb; chunk_tiers jsonb;
  ceiling constant numeric:=9999999999999999.9999;
 BEGIN
  IF t IS NULL OR iam.has_permission('catalog.read') IS DISTINCT FROM true OR iam.has_permission('catalog.price.write') IS DISTINCT FROM true OR platform.module_enabled('catalog') IS DISTINCT FROM true OR platform.has_paid_entitlement('catalog') IS DISTINCT FROM true THEN RAISE EXCEPTION 'Price rule access denied' USING ERRCODE='42501'; END IF;
  IF current_setting('transaction_isolation')<>'read committed' THEN RAISE EXCEPTION 'READ COMMITTED required' USING ERRCODE='25000'; END IF;
- IF p_request_id IS NULL OR p_at IS NULL OR NOT isfinite(p_at) OR p_expected_original_ids IS NULL OR array_ndims(p_expected_original_ids) IS DISTINCT FROM 1 OR array_lower(p_expected_original_ids,1) IS DISTINCT FROM 1 OR cardinality(p_expected_original_ids) NOT BETWEEN 1 AND 100
+ IF p_request_id IS NULL OR p_at IS NULL OR NOT isfinite(p_at) OR p_expected_original_ids IS NULL OR array_ndims(p_expected_original_ids) IS DISTINCT FROM 1 OR array_lower(p_expected_original_ids,1) IS DISTINCT FROM 1 OR cardinality(p_expected_original_ids) NOT BETWEEN 1 AND 1000
  OR cardinality(p_expected_original_ids)<>(SELECT count(DISTINCT id) FROM unnest(p_expected_original_ids) u(id))
  THEN RAISE EXCEPTION 'Invalid expected original IDs' USING ERRCODE='22023'; END IF;
  PERFORM pg_advisory_xact_lock(hashtextextended(jsonb_build_array('catalog-pricing',t)::text,0));
@@ -189,6 +189,7 @@ BEGIN
  IF p_tier_amounts IS NOT NULL AND (jsonb_typeof(p_tier_amounts)<>'object' OR p_tier_amounts='{}'::jsonb) THEN RAISE EXCEPTION 'Invalid explicit tier amounts' USING ERRCODE='22023'; END IF;
  IF p_kind IS NULL OR p_kind NOT IN ('fixed','percent') OR p_delta IS NULL OR p_delta=0 OR abs(p_delta)>ceiling OR p_delta<>round(p_delta,4) OR p_quantum IS NULL OR p_quantum<0.0001 OR p_quantum>ceiling OR p_quantum<>round(p_quantum,4) THEN RAISE EXCEPTION 'Invalid price adjustment request' USING ERRCODE='22023'; END IF;
  FOREACH base_id IN ARRAY p_expected_original_ids LOOP
+  group_ids:=ARRAY[base_id];
   SELECT pe.*,l.currency INTO e FROM catalog.price_entries pe JOIN catalog.price_lists l USING(tenant_id,price_list_id)
    WHERE pe.tenant_id=t AND pe.price_id=base_id AND l.list_key='original' AND l.is_active;
   IF NOT FOUND OR e.currency IS DISTINCT FROM p_currency OR NOT (e.valid_during @> p_at) OR lower(e.valid_during)>=p_at THEN RAISE EXCEPTION 'Expected original unavailable or stale' USING ERRCODE='22023'; END IF;
@@ -200,7 +201,7 @@ BEGIN
    THEN RAISE EXCEPTION 'Persisted rule inconsistent with request' USING ERRCODE='22023'; END IF;
    SELECT pe.price_id INTO target_id FROM catalog.price_entries pe WHERE pe.tenant_id=t AND pe.variant_id=e.variant_id AND pe.price_list_id=r.target_list_id AND pe.valid_during @> p_at AND lower(pe.valid_during)<p_at;
    IF NOT FOUND THEN RAISE EXCEPTION 'Target period must cover effective instant' USING ERRCODE='22023'; END IF;
-   IF target_id=ANY(expanded) OR cardinality(expanded)>=100 THEN RAISE EXCEPTION 'Duplicate or oversized expanded batch' USING ERRCODE='22023'; END IF;
+   IF target_id=ANY(expanded) OR cardinality(expanded)>=1000 THEN RAISE EXCEPTION 'Duplicate or oversized expanded batch' USING ERRCODE='22023'; END IF;
    IF r.tier_rules<>'{}'::jsonb THEN
     IF r.list_key<>'wholesale' OR (SELECT count(*) FROM jsonb_object_keys(r.tier_rules))<>(SELECT count(*) FROM catalog.price_quantity_tiers WHERE tenant_id=t AND price_id=target_id) THEN RAISE EXCEPTION 'Configured tier ranges changed' USING ERRCODE='22023'; END IF;
     -- Match 0136 rounding of the newly adjusted original; never round
@@ -222,10 +223,31 @@ BEGIN
     END LOOP;
    END IF;
    expanded:=array_append(expanded,target_id);
+   group_ids:=array_append(group_ids,target_id);
    rules:=rules||jsonb_build_object(target_id::text,jsonb_build_object('basis_price_id',base_id,'kind',r.adjustment_kind,'delta',r.delta));
   END LOOP;
+  -- Do not split one variant's original/dependent group across calls to
+  -- the canonical 0136 writer. All calls share the lock and transaction.
+  IF cardinality(chunk_ids)+cardinality(group_ids)>100 THEN
+   chunks:=chunks||jsonb_build_array(to_jsonb(chunk_ids));
+   chunk_ids:=ARRAY[]::uuid[];
+  END IF;
+  chunk_ids:=chunk_ids||group_ids;
  END LOOP;
- result:=catalog.adjust_price_batch(expanded,p_kind,p_delta,p_currency,p_quantum,p_at,NULLIF(rules,'{}'::jsonb),NULLIF(effective_tiers,'{}'::jsonb));
+ IF cardinality(chunk_ids)>0 THEN chunks:=chunks||jsonb_build_array(to_jsonb(chunk_ids)); END IF;
+ IF EXISTS(SELECT 1 FROM jsonb_object_keys(effective_tiers) k(key)
+    WHERE NOT EXISTS(SELECT 1 FROM catalog.price_quantity_tiers q WHERE q.tenant_id=t AND q.price_id=ANY(expanded) AND q.tier_id::text=k.key)) THEN
+  RAISE EXCEPTION 'Unknown tier target' USING ERRCODE='22023';
+ END IF;
+ result:='{}'::jsonb;
+ FOR chunk IN SELECT value FROM jsonb_array_elements(chunks) LOOP
+  SELECT array_agg(value::uuid) INTO chunk_ids FROM jsonb_array_elements_text(chunk);
+  SELECT jsonb_object_agg(k.key,k.value) INTO chunk_rules FROM jsonb_each(rules) k
+   WHERE k.key IN (SELECT id::text FROM unnest(chunk_ids) u(id));
+  SELECT jsonb_object_agg(k.key,k.value) INTO chunk_tiers FROM jsonb_each(effective_tiers) k
+   WHERE EXISTS(SELECT 1 FROM catalog.price_quantity_tiers q WHERE q.tenant_id=t AND q.price_id=ANY(chunk_ids) AND q.tier_id::text=k.key);
+  result:=result||catalog.adjust_price_batch(chunk_ids,p_kind,p_delta,p_currency,p_quantum,p_at,chunk_rules,chunk_tiers);
+ END LOOP;
  INSERT INTO catalog.price_basis_batch_receipts(tenant_id,request_id,request_payload,successor_ids) VALUES(t,p_request_id,payload,result);
  RETURN result;
 END $fn$;
