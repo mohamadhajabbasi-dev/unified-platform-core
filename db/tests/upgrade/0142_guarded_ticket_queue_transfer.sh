@@ -32,8 +32,23 @@ metadata() {
  p -c "SELECT n.nspname,c.relname,c.relkind,c.relrowsecurity,c.relforcerowsecurity,c.relowner,c.relacl FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname NOT LIKE 'pg_%' AND n.nspname<>'information_schema' AND c.relkind IN ('r','p','v','m','f') ORDER BY 1,2,3"
  p -c "SELECT * FROM pg_policies ORDER BY schemaname,tablename,policyname"
  p -c "SELECT * FROM pg_roles ORDER BY rolname"
- p -c "SELECT pg_get_functiondef('crm.set_ticket_queue(uuid,uuid)'::regprocedure)"
+ p -c "SELECT to_jsonb(p)-'prosrc' FROM pg_proc p WHERE oid='crm.set_ticket_queue(uuid,uuid)'::regprocedure"
 }
+# Reproduce the baseline bypass before hardening, with no lasting facts.
+p <<'SQL'
+BEGIN;
+UPDATE platform.subscriptions SET service_dates=daterange((statement_timestamp() AT TIME ZONE 'UTC')::date-30,(statement_timestamp() AT TIME ZONE 'UTC')::date,'[)') WHERE tenant_id='a0640000-0000-0000-0000-000000000001' AND request_key='queue-paid-0142';
+SET SESSION AUTHORIZATION upc_queue_a;
+DO $probe$ DECLARE q uuid; ticket uuid:='e0640000-0000-0000-0000-000000000001'; result uuid; BEGIN
+ IF platform.module_enabled('crm') IS DISTINCT FROM true OR platform.has_paid_entitlement('crm') IS DISTINCT FROM false THEN RAISE EXCEPTION 'FAIL invalid expired baseline'; END IF;
+ SELECT queue_id INTO STRICT q FROM crm.service_queues WHERE queue_key='main';
+ result:=crm.set_ticket_queue(ticket,q);
+ IF result IS DISTINCT FROM ticket OR NOT EXISTS(SELECT 1 FROM crm.support_tickets WHERE ticket_id=ticket AND queue_id=q) THEN RAISE EXCEPTION 'FAIL expected baseline legacy bypass not reproduced'; END IF;
+END $probe$;
+RESET SESSION AUTHORIZATION;
+ROLLBACK;
+SQL
+echo 'PASS reproduced pre-0142 expired legacy transfer in rolled-back fixture'
 snapshot >"$tmp/before"
 metadata >"$tmp/meta-before"
 p < db/migrations/0142_guarded_ticket_queue_transfer.sql
@@ -41,7 +56,8 @@ snapshot >"$tmp/after"
 metadata >"$tmp/meta-after"
 cmp "$tmp/before" "$tmp/after"
 cmp "$tmp/meta-before" "$tmp/meta-after"
-echo 'PASS populated guarded transfer upgrade preserves all prior facts, relation inventory/ACL/RLS, policies, roles and canonical writer'
+echo 'PASS populated upgrade preserves prior facts, relation inventory/ACL/RLS, policies, roles and canonical writer identity/ACL; body intentionally hardened'
+[[ "$(p -c "SELECT (length(prosrc)-length(replace(prosrc,'platform.has_paid_entitlement','')))/length('platform.has_paid_entitlement')=2 FROM pg_proc WHERE oid='crm.set_ticket_queue(uuid,uuid)'::regprocedure")" == t ]]
 q=$(p -c "SELECT queue_id FROM crm.service_queues WHERE tenant_id='$t' AND queue_key='main'")
 q2=$(p -c "SELECT queue_id FROM crm.service_queues WHERE tenant_id='$t' AND queue_key='second'")
 q3=$(p -c "SELECT queue_id FROM crm.service_queues WHERE tenant_id='$t' AND queue_key='third'")
@@ -117,3 +133,65 @@ p -c "SET SESSION AUTHORIZATION upc_queue_a; SELECT crm.set_ticket_queue('$ticke
 snapshot >"$tmp/noop-after"
 cmp "$tmp/noop-before" "$tmp/noop-after"
 echo 'PASS refreshed committed transfer succeeds after restoration of permission; same-state request changes no facts'
+
+# Both signatures must deny committed authorization changes during actual row waits.
+deny_wait() {
+ local call="$1" revoke="$2" restore="$3" holder waiter
+ p >"$tmp/holder" 2>&1 <<SQL &
+SET application_name='queue_holder';
+BEGIN;
+SELECT queue_id FROM crm.support_tickets WHERE tenant_id='$t' AND ticket_id='$ticket' FOR UPDATE;
+SELECT pg_sleep(5);
+COMMIT;
+SQL
+ holder=$!; holder_ready
+ p >"$tmp/waiter" 2>&1 <<SQL &
+\set VERBOSITY verbose
+SET application_name='queue_waiter';
+SET SESSION AUTHORIZATION upc_queue_a;
+SET statement_timeout='40s';
+SELECT $call;
+SQL
+ waiter=$!; waiter_blocked
+ p -c "$revoke"
+ snapshot >"$tmp/denied-before"
+ wait "$holder" || { cat "$tmp/holder"; return 1; }
+ if wait "$waiter"; then cat "$tmp/waiter"; echo 'FAIL revoked writer admitted'; return 1; fi
+ grep -q '42501:' "$tmp/waiter" || { cat "$tmp/waiter"; return 1; }
+ snapshot >"$tmp/denied-after"
+ cmp "$tmp/denied-before" "$tmp/denied-after"
+ p -c "$restore"
+}
+deny_wait "crm.set_ticket_queue('$ticket','$q')" "DELETE FROM iam.role_grants WHERE tenant_id='$t' AND role_id='$role' AND permission_key='crm.queues.write'" "INSERT INTO iam.role_grants(tenant_id,role_id,permission_key) VALUES('$t','$role','crm.queues.write')"
+echo 'PASS legacy writer denies committed permission revocation during actual lock wait'
+# Synthetic fixture mutation simulates paid entitlement loss, not a billing revocation API.
+capture=$(p -c "SELECT captured_at FROM platform.billing_payments WHERE tenant_id='$t'")
+[[ -n "$capture" ]]
+for call in "crm.set_ticket_queue('$ticket','$q')" "crm.set_ticket_queue('$ticket','$q3','$q')"; do
+ deny_wait "$call" "UPDATE platform.billing_payments SET captured_at=clock_timestamp()+interval '1 day' WHERE tenant_id='$t'" "UPDATE platform.billing_payments SET captured_at='$capture'::timestamptz WHERE tenant_id='$t'"
+done
+echo 'PASS both APIs deny committed loss of paid entitlement during actual lock wait'
+# Reverse race demonstrates remaining compatibility limitation.
+p >"$tmp/holder" 2>&1 <<SQL &
+SET application_name='queue_holder';
+SET SESSION AUTHORIZATION upc_queue_a;
+BEGIN;
+SELECT crm.set_ticket_queue('$ticket','$q3','$q');
+SELECT pg_sleep(5);
+COMMIT;
+SQL
+holder=$!; holder_ready
+p >"$tmp/waiter" 2>&1 <<SQL &
+SET application_name='queue_waiter';
+SET SESSION AUTHORIZATION upc_queue_a;
+SET statement_timeout='40s';
+SELECT crm.set_ticket_queue('$ticket','$q2');
+SQL
+waiter=$!; waiter_blocked
+wait "$holder" || { cat "$tmp/holder"; exit 1; }
+wait "$waiter" || { cat "$tmp/waiter"; exit 1; }
+[[ "$(p -c "SELECT queue_id FROM crm.support_tickets WHERE tenant_id='$t' AND ticket_id='$ticket'")" == "$q2" ]]
+echo 'LIMITATION reproduced: unconditional compatibility writer overwrites newer guarded intent'
+p -c "SET SESSION AUTHORIZATION upc_queue_a; SELECT crm.set_ticket_queue('$ticket','$q2','$q'); SELECT crm.set_ticket_queue('$ticket','$q','$q2'); SELECT crm.set_ticket_queue('$ticket','$q2','$q3')"
+[[ "$(p -c "SELECT queue_id FROM crm.support_tickets WHERE tenant_id='$t' AND ticket_id='$ticket'")" == "$q3" ]]
+echo 'LIMITATION reproduced: A-B-A admits stale expected queue; CAS is not version fencing or durable replay'
