@@ -45,7 +45,7 @@ jobs:
           export LC_ALL=C
           for test in db/tests/*.sql; do
             case "$(basename "$test")" in
-              0131_metadata_entitlement.sql|0132_direct_master_entitlement.sql|0133_typed_catalog_attributes.sql|0134_catalog_option_extension.sql|0135_catalog_option_retirement.sql|0136_temporal_bulk_pricing.sql|0137_direct_price_security.sql|0138_persistent_price_basis.sql|0139_variant_combination_identity.sql|0140_active_barcode_selector.sql) continue ;; # Current paired tests run after their exact migrations below.
+              0131_metadata_entitlement.sql|0132_direct_master_entitlement.sql|0133_typed_catalog_attributes.sql|0134_catalog_option_extension.sql|0135_catalog_option_retirement.sql|0136_temporal_bulk_pricing.sql|0137_direct_price_security.sql|0138_persistent_price_basis.sql|0139_variant_combination_identity.sql|0140_active_barcode_selector.sql|0141_identity_variant_request_replay.sql) continue ;; # Current paired tests run after their exact migrations below.
               0078_price_outbox.sql|0079_inventory_outbox.sql|0082_price_list_outbox.sql|0083_price_tier_outbox.sql|0084_price_eligibility_outbox.sql|0085_catalog_outbox.sql|0086_category_outbox.sql) continue ;; # Historical exact contracts run separately at 0081, 0082, 0083, 0084, 0085 and 0086.
             esac
             echo "Testing $test"
@@ -265,6 +265,13 @@ jobs:
           set -euo pipefail
           docker exec -i "$PG_CONTAINER" psql -X -U postgres -d upc_greenfield_test -v ON_ERROR_STOP=1 < db/migrations/0140_active_barcode_selector.sql
           docker exec -i "$PG_CONTAINER" psql -X -U postgres -d upc_greenfield_test -v ON_ERROR_STOP=1 < db/tests/0140_active_barcode_selector.sql
+      - name: Apply 0141 and verify durable identity request replay
+        env:
+          PG_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          set -euo pipefail
+          docker exec -i "$PG_CONTAINER" psql -X -U postgres -d upc_greenfield_test -v ON_ERROR_STOP=1 < db/migrations/0141_identity_variant_request_replay.sql
+          docker exec -i "$PG_CONTAINER" psql -X -U postgres -d upc_greenfield_test -v ON_ERROR_STOP=1 < db/tests/0141_identity_variant_request_replay.sql
 
   return-upgrade:
     runs-on: ubuntu-latest
@@ -2627,3 +2634,28 @@ jobs:
           set -euo pipefail
           bash -n db/tests/recovery/tenant_price_basis_restore.sh
           bash db/tests/recovery/tenant_price_basis_restore.sh
+
+  identity-variant-request-replay:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: upc_greenfield_test
+          POSTGRES_HOST_AUTH_METHOD: trust
+        options: >-
+          --health-cmd "pg_isready -U postgres -d upc_greenfield_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Populated upgrade and durable identity request races
+        env:
+          PG_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          set -euo pipefail
+          bash db/ci/apply_migrations.sh 0140_active_barcode_selector.sql
+          bash -n db/tests/upgrade/0141_identity_variant_request_replay.sh
+          bash db/tests/upgrade/0141_identity_variant_request_replay.sh
