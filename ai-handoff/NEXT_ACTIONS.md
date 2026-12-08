@@ -1,7 +1,7 @@
 # NEXT_ACTIONS — مراحل بعدی به ترتیب
 
 <!-- UPC_LATEST_CHECKPOINT -->
-> FIX-0142A-CANDIDATE UNVERIFIED: prior CI 98/99 failed (48022346668). Last verified Main 0141 (48016625059). Paid gate/test correction pending exact CI; legacy stale intent and ABA open. 23/27/7 unchanged. No production.
+> FIX-0142B-DELIMITER UNVERIFIED: 48026147238 85/99, shared delimiter syntax error corrected; baseline expired legacy bypass reproduced. Exact candidate CI pending; last verified Main 0141; stale legacy/ABA open. 23/27/7 unchanged. No production.
 <!-- /UPC_LATEST_CHECKPOINT -->
 
 
@@ -1785,3 +1785,7 @@
 
 ## FIX-0142A-CANDIDATE — 2026-12-08 — UNVERIFIED
 - Main c41c348a01cb336e05f32845f4a952ac54c69cf0, last exact tested Main 46c128eacdafd187f5acfc367f37a8039a80e5b4 / 48016625059 (98/98); 141 pairs. Branch 5b469ce1be694b7715cd948dbd6be746b041d4ab run 48022346668 terminal 98/99; foundation 147326304881 FAIL initial guarded assignment (function and post-state query in same expression). No open PR. Candidate separates calls/post-state assertions and tests no-op facts; hardens existing two-argument sole writer with null-safe pre/post-lock paid, module and permission gates. Guarded overload delegates. No historical migration/test edits, new table or role; ACL/RLS/owner preserved. Upgrade checks baseline expired bypass, denied expired/unpaid, reverse race, ABA and both-signature entitlement wait; results pending exact CI. Synthetic-only privileged fixtures. No commit-time/wall-clock guarantee. Unconditional legacy stale overwrite and ABA remain unresolved pending approved compatibility/fencing contract; do not merge or claim lifecycle closure until acceptance. Current price Gap Review reconciled with 0137/0138 verified evidence. 23/27/7 unchanged, AC-09/10 OPEN. No legacy/server/production/settings changes. Next inspect exact candidate run (99 jobs), then resolve compatibility acceptance; independent PR and exact Main gates required before VERIFY-0142-MAIN.
+
+
+## FIX-0142B-DELIMITER — 2026-12-08 — CANDIDATE UNVERIFIED
+- Verified pushed 51fa22cc700fad8352d76ebeed88e460383fb18a / b7a87f55fcd516b06d8fc458290fc784a85a366d; run 48026147238 terminal 85/99 SUCCESS, 14 failures share syntax error at bare dollar delimiter in sole writer. Dedicated job 147339185794 independently confirms PASS reproduced pre-0142 expired legacy transfer in rolled-back synthetic fixture, then syntax failure before applying candidate. Root cause previous JS string replacement converted double dollar to single dollar. Replace only malformed candidate delimiters with named $queue_writer$ pair; check all three delimiter pairs and no bare delimiter; preserve all historical SQL/tests and candidate assertions. No runtime pass claimed. Main remains c41c348a01cb336e05f32845f4a952ac54c69cf0, last verified 0141 / 48016625059. 23/27/7 unchanged, AC-09/10 OPEN. Next verify exact new branch CI and dedicated evidence; legacy unconditional overwrite and ABA remain open; no PR/merge until acceptance. No production/legacy/server/settings changes.

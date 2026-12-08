@@ -12,7 +12,7 @@ DO $guard$ BEGIN
 END $guard$;
 -- Harden the sole canonical writer while preserving its existing API, OID, owner and ACL.
 CREATE OR REPLACE FUNCTION crm.set_ticket_queue(p_ticket uuid,p_queue uuid) RETURNS uuid
-LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $queue_writer$
 DECLARE t uuid:=iam.current_tenant_id(); prior uuid; ticket_found boolean;
 BEGIN
  IF t IS NULL OR iam.has_permission('crm.engagement.read') IS DISTINCT FROM true OR iam.has_permission('crm.engagement.write') IS DISTINCT FROM true OR iam.has_permission('crm.queues.write') IS DISTINCT FROM true OR platform.module_enabled('crm') IS DISTINCT FROM true OR platform.has_paid_entitlement('crm') IS DISTINCT FROM true THEN RAISE EXCEPTION 'Queue access denied' USING ERRCODE='42501'; END IF;
@@ -29,7 +29,7 @@ BEGIN
   IF NOT FOUND THEN RAISE EXCEPTION 'Queue assignment denied' USING ERRCODE='42501'; END IF;
  END IF;
  RETURN p_ticket;
-END $;
+END $queue_writer$;
 COMMENT ON FUNCTION crm.set_ticket_queue(uuid,uuid) IS 'Paid and permission-gated compatibility writer; unconditional intent, not stale-request protection.';
 CREATE FUNCTION crm.set_ticket_queue(p_ticket uuid,p_expected_queue uuid,p_queue uuid) RETURNS uuid
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $fn$
