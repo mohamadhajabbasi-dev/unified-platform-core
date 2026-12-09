@@ -21,10 +21,25 @@ assert s.count(marker)==1
 Path(sys.argv[1]).write_text(s.split(marker)[0]+"\nCOMMIT;\n")
 PY
 p <"$tmp/seed.sql"
+# An actually assigned historical ticket, distinct from the race target.
+history=e0640000-0000-0000-0000-000000000003
+hist_queue=$(p -c "SELECT queue_id FROM crm.service_queues WHERE tenant_id='$t' AND queue_key='main'")
+p -c "INSERT INTO crm.support_tickets(tenant_id,ticket_id,ticket_key,customer_id,subject) VALUES('$t','$history','A-HISTORY','d0640000-0000-0000-0000-000000000003','Historical assigned ticket')"
+p -c "SET SESSION AUTHORIZATION upc_queue_a; SELECT crm.set_ticket_queue('$history','$hist_queue')"
 snapshot() {
  p <<'SQL'
 SELECT format('SELECT %L,COALESCE(jsonb_agg(to_jsonb(t) ORDER BY to_jsonb(t)::text),''[]''::jsonb) FROM %I.%I t;',schemaname||'.'||tablename,schemaname,tablename)
  FROM pg_tables WHERE schemaname NOT IN ('pg_catalog','information_schema') AND schemaname NOT LIKE 'pg_%' ORDER BY schemaname,tablename
+\gexec
+SQL
+}
+# Upgrade-only projection: ignore precisely the two additive columns; all prior facts
+# retain byte-identical JSON. Full snapshots for every later race are unchanged.
+snapshot_upgrade() {
+ p <<'SQL'
+SELECT format('SELECT %L,COALESCE(jsonb_agg(%s ORDER BY (%s)::text),''[]''::jsonb) FROM %I.%I t;',schemaname||'.'||tablename,expr,expr,schemaname,tablename)
+ FROM (SELECT schemaname,tablename,CASE WHEN schemaname='crm' AND tablename='support_tickets' THEN 'to_jsonb(t)-''queue_revision''-''queue_fenced''' ELSE 'to_jsonb(t)' END expr
+ FROM pg_tables WHERE schemaname NOT IN ('pg_catalog','information_schema') AND schemaname NOT LIKE 'pg_%') q ORDER BY schemaname,tablename
 \gexec
 SQL
 }
@@ -49,15 +64,18 @@ RESET SESSION AUTHORIZATION;
 ROLLBACK;
 SQL
 echo 'PASS reproduced pre-0142 expired legacy transfer in rolled-back fixture'
-snapshot >"$tmp/before"
+snapshot_upgrade >"$tmp/before"
 metadata >"$tmp/meta-before"
 p < db/migrations/0142_guarded_ticket_queue_transfer.sql
-snapshot >"$tmp/after"
+snapshot_upgrade >"$tmp/after"
 metadata >"$tmp/meta-after"
 cmp "$tmp/before" "$tmp/after"
 cmp "$tmp/meta-before" "$tmp/meta-after"
-echo 'PASS populated upgrade preserves prior facts, relation inventory/ACL/RLS, policies, roles and canonical writer identity/ACL; body intentionally hardened'
-[[ "$(p -c "SELECT (length(prosrc)-length(replace(prosrc,'platform.has_paid_entitlement','')))/length('platform.has_paid_entitlement')=2 FROM pg_proc WHERE oid='crm.set_ticket_queue(uuid,uuid)'::regprocedure")" == t ]]
+[[ "$(p -c "SELECT count(*)=3 AND bool_and(queue_revision=0 AND NOT queue_fenced) FROM crm.support_tickets WHERE tenant_id IN ('$t','$tb')")" == t ]]
+[[ "$(p -c "SELECT queue_id FROM crm.support_tickets WHERE tenant_id='$t' AND ticket_id='$history'")" == "$hist_queue" ]]
+[[ "$(p -c "SELECT (length(prosrc)-length(replace(prosrc,'platform.has_paid_entitlement','')))/length('platform.has_paid_entitlement')=2 FROM pg_proc WHERE oid='crm.apply_ticket_queue_transition(uuid,uuid,text,uuid,bigint)'::regprocedure")" == t ]]
+[[ "$(p -c "SELECT NOT has_function_privilege('upc_runtime','crm.apply_ticket_queue_transition(uuid,uuid,text,uuid,bigint)','EXECUTE') AND NOT has_column_privilege('upc_runtime','crm.support_tickets','queue_revision','UPDATE') AND NOT has_column_privilege('upc_runtime','crm.support_tickets','queue_fenced','UPDATE')")" == t ]]
+echo 'PASS populated upgrade preserves all prior facts and historical assignment, existing relation ACL/RLS, policies, roles, legacy API identity/ACL; two additive fields start unfenced at revision zero'
 q=$(p -c "SELECT queue_id FROM crm.service_queues WHERE tenant_id='$t' AND queue_key='main'")
 q2=$(p -c "SELECT queue_id FROM crm.service_queues WHERE tenant_id='$t' AND queue_key='second'")
 q3=$(p -c "SELECT queue_id FROM crm.service_queues WHERE tenant_id='$t' AND queue_key='third'")
@@ -195,3 +213,81 @@ echo 'LIMITATION reproduced: unconditional compatibility writer overwrites newer
 p -c "SET SESSION AUTHORIZATION upc_queue_a; SELECT crm.set_ticket_queue('$ticket','$q2','$q'); SELECT crm.set_ticket_queue('$ticket','$q','$q2'); SELECT crm.set_ticket_queue('$ticket','$q2','$q3')"
 [[ "$(p -c "SELECT queue_id FROM crm.support_tickets WHERE tenant_id='$t' AND ticket_id='$ticket'")" == "$q3" ]]
 echo 'LIMITATION reproduced: A-B-A admits stale expected queue; CAS is not version fencing or durable replay'
+
+# Strict adoption under the same row lock: a delayed compatibility writer must
+# see the committed fence and fail, not overwrite the accepted intent.
+rev=$(p -c "SELECT queue_revision FROM crm.support_tickets WHERE tenant_id='$t' AND ticket_id='$ticket'")
+[[ "$rev" =~ ^[0-9]+$ ]]
+audit_before=$(p -c "SELECT count(*) FROM ops.audit_events WHERE tenant_id='$t' AND entity_type='crm.support_tickets' AND entity_id='$ticket' AND event_type='update'")
+p >"$tmp/holder" 2>&1 <<SQL &
+SET application_name='queue_holder';
+SET SESSION AUTHORIZATION upc_queue_a;
+BEGIN;
+SELECT crm.set_ticket_queue('$ticket','$q3',$rev::bigint,'$q');
+SELECT pg_sleep(5);
+COMMIT;
+SQL
+holder=$!; holder_ready
+p >"$tmp/waiter" 2>&1 <<SQL &
+\set VERBOSITY verbose
+SET application_name='queue_waiter';
+SET SESSION AUTHORIZATION upc_queue_a;
+SET statement_timeout='40s';
+SELECT crm.set_ticket_queue('$ticket','$q2');
+SQL
+waiter=$!; waiter_blocked
+wait "$holder" || { cat "$tmp/holder"; exit 1; }
+if wait "$waiter"; then cat "$tmp/waiter"; echo 'FAIL compatibility writer overwrites adopted ticket'; exit 1; fi
+grep -q '40001:.*Ticket requires versioned transfer' "$tmp/waiter" || { cat "$tmp/waiter"; exit 1; }
+rev=$((rev+1))
+[[ "$(p -c "SELECT queue_id='$q' AND queue_revision=$rev AND queue_fenced FROM crm.support_tickets WHERE tenant_id='$t' AND ticket_id='$ticket'")" == t ]]
+[[ "$(p -c "SELECT count(*) FROM ops.audit_events WHERE tenant_id='$t' AND entity_type='crm.support_tickets' AND entity_id='$ticket' AND event_type='update'")" == "$((audit_before+1))" ]]
+echo 'PASS real delayed compatibility writer denied after committed versioned adoption; exactly one audit'
+# Two versioned commands sharing the same revision: only one can commit.
+p >"$tmp/holder" 2>&1 <<SQL &
+SET application_name='queue_holder';
+SET SESSION AUTHORIZATION upc_queue_a;
+BEGIN;
+SELECT crm.set_ticket_queue('$ticket','$q',$rev::bigint,'$q2');
+SELECT pg_sleep(5);
+COMMIT;
+SQL
+holder=$!; holder_ready
+p >"$tmp/waiter" 2>&1 <<SQL &
+\set VERBOSITY verbose
+SET application_name='queue_waiter';
+SET SESSION AUTHORIZATION upc_queue_a;
+SET statement_timeout='40s';
+SELECT crm.set_ticket_queue('$ticket','$q',$rev::bigint,'$q3');
+SQL
+waiter=$!; waiter_blocked
+# Historical unadopted ticket in A and independent B keep compatibility.
+# B's no-op must not adopt a fence or increment its revision.
+p -c "SET SESSION AUTHORIZATION upc_queue_b; SELECT crm.set_ticket_queue('$ticketb','$qb')"
+wait "$holder" || { cat "$tmp/holder"; exit 1; }
+if wait "$waiter"; then cat "$tmp/waiter"; echo 'FAIL duplicate versioned admission'; exit 1; fi
+grep -q '40001:.*Ticket queue changed' "$tmp/waiter" || { cat "$tmp/waiter"; exit 1; }
+rev=$((rev+1))
+[[ "$(p -c "SELECT queue_id='$q2' AND queue_revision=$rev AND queue_fenced FROM crm.support_tickets WHERE tenant_id='$t' AND ticket_id='$ticket'")" == t ]]
+[[ "$(p -c "SELECT queue_id='$qb' AND queue_revision=1 AND NOT queue_fenced FROM crm.support_tickets WHERE tenant_id='$tb' AND ticket_id='$ticketb'")" == t ]]
+[[ "$(p -c "SELECT count(*) FROM ops.audit_events WHERE tenant_id='$t' AND entity_type='crm.support_tickets' AND entity_id='$ticket' AND event_type='update'")" == "$((audit_before+2))" ]]
+echo 'PASS competing versioned commands admit one winner and one audit, other tenant remains compatible'
+# Real wait with both committed authorization losses, using the strict entry point.
+deny_wait "crm.set_ticket_queue('$ticket','$q2',$rev::bigint,'$q3')" "DELETE FROM iam.role_grants WHERE tenant_id='$t' AND role_id='$role' AND permission_key='crm.queues.write'" "INSERT INTO iam.role_grants(tenant_id,role_id,permission_key) VALUES('$t','$role','crm.queues.write')"
+deny_wait "crm.set_ticket_queue('$ticket','$q2',$rev::bigint,'$q3')" "UPDATE platform.billing_payments SET captured_at=clock_timestamp()+interval '1 day' WHERE tenant_id='$t'" "UPDATE platform.billing_payments SET captured_at='$capture'::timestamptz WHERE tenant_id='$t'"
+echo 'PASS versioned writer denies committed permission and paid entitlement loss during real waits'
+# ABA across independently committed calls: queue matches but revision has changed.
+oldrev=$rev
+p -c "SET SESSION AUTHORIZATION upc_queue_a; SELECT crm.set_ticket_queue('$ticket','$q2',$rev::bigint,'$q')"
+rev=$((rev+1))
+p -c "SET SESSION AUTHORIZATION upc_queue_a; SELECT crm.set_ticket_queue('$ticket','$q',$rev::bigint,'$q2')"
+rev=$((rev+1))
+snapshot >"$tmp/aba-before"
+if p -c "SET SESSION AUTHORIZATION upc_queue_a; SELECT crm.set_ticket_queue('$ticket','$q2',$oldrev::bigint,'$q3')" >"$tmp/aba" 2>&1; then cat "$tmp/aba"; echo 'FAIL stale ABA revision'; exit 1; fi
+grep -q 'Ticket queue revision changed' "$tmp/aba"
+snapshot >"$tmp/aba-after"
+cmp "$tmp/aba-before" "$tmp/aba-after"
+[[ "$(p -c "SELECT queue_id='$q2' AND queue_revision=$rev AND queue_fenced FROM crm.support_tickets WHERE tenant_id='$t' AND ticket_id='$ticket'")" == t ]]
+p -c "SET SESSION AUTHORIZATION upc_queue_a; SELECT crm.set_ticket_queue('$history','$q2')"
+[[ "$(p -c "SELECT queue_id='$q2' AND queue_revision=1 AND NOT queue_fenced FROM crm.support_tickets WHERE tenant_id='$t' AND ticket_id='$history'")" == t ]]
+echo 'PASS committed ABA stale revision rejected with unchanged facts; historical unadopted ticket still accepts legacy API'

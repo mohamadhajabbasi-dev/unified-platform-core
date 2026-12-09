@@ -75,7 +75,7 @@ BEGIN
  SELECT queue_id INTO STRICT q FROM crm.service_queues WHERE queue_key='main';
  SELECT queue_id INTO STRICT q2 FROM crm.service_queues WHERE queue_key='second';
  SELECT queue_id INTO STRICT q3 FROM crm.service_queues WHERE queue_key='third';
- SELECT to_jsonb(x)-'queue_id' INTO STRICT prior FROM crm.support_tickets x WHERE ticket_id=ticket;
+ SELECT to_jsonb(x)-'queue_id'-'queue_revision'-'queue_fenced' INTO STRICT prior FROM crm.support_tickets x WHERE ticket_id=ticket;
  result:=crm.set_ticket_queue(ticket,NULL,q);
  IF result IS DISTINCT FROM ticket OR NOT EXISTS(SELECT 1 FROM crm.support_tickets WHERE ticket_id=ticket AND queue_id=q) THEN RAISE EXCEPTION 'FAIL initial guarded assignment'; END IF;
  SELECT jsonb_build_object('tickets',(SELECT jsonb_agg(to_jsonb(x) ORDER BY ticket_id) FROM crm.support_tickets x),'audit',(SELECT jsonb_agg(to_jsonb(x) ORDER BY event_id) FROM ops.audit_events x)) INTO noop_before;
@@ -91,7 +91,8 @@ BEGIN
  BEGIN PERFORM crm.set_ticket_queue(ticket,q2,q3); RAISE EXCEPTION 'rollback' USING ERRCODE='P0002'; EXCEPTION WHEN no_data_found THEN NULL; END;
  IF facts IS DISTINCT FROM jsonb_build_object('tickets',(SELECT jsonb_agg(to_jsonb(x) ORDER BY ticket_id) FROM crm.support_tickets x),'audit',(SELECT jsonb_agg(to_jsonb(x) ORDER BY event_id) FROM ops.audit_events x)) THEN RAISE EXCEPTION 'FAIL rejected/no-op/rollback facts'; END IF;
  result:=crm.set_ticket_queue(ticket,q2,NULL);
- IF result IS DISTINCT FROM ticket OR prior IS DISTINCT FROM (SELECT to_jsonb(x)-'queue_id' FROM crm.support_tickets x WHERE ticket_id=ticket) OR NOT EXISTS(SELECT 1 FROM crm.support_tickets WHERE ticket_id=ticket AND queue_id IS NULL) THEN RAISE EXCEPTION 'FAIL guarded unassign or historical fields'; END IF;
+ IF result IS DISTINCT FROM ticket OR prior IS DISTINCT FROM (SELECT to_jsonb(x)-'queue_id'-'queue_revision'-'queue_fenced' FROM crm.support_tickets x WHERE ticket_id=ticket) OR NOT EXISTS(SELECT 1 FROM crm.support_tickets WHERE ticket_id=ticket AND queue_id IS NULL) THEN RAISE EXCEPTION 'FAIL guarded unassign or historical fields'; END IF;
+ IF NOT EXISTS(SELECT 1 FROM crm.support_tickets WHERE ticket_id=ticket AND queue_revision=3 AND NOT queue_fenced) THEN RAISE EXCEPTION 'FAIL compatibility revision'; END IF;
  IF (SELECT count(*) FROM ops.audit_events WHERE entity_type='crm.support_tickets' AND entity_id=ticket AND event_type='update')<>3 THEN RAISE EXCEPTION 'FAIL exact audit'; END IF;
 END $test$;
 RESET SESSION AUTHORIZATION;
@@ -104,6 +105,61 @@ DO $test$ BEGIN
  IF NOT EXISTS(SELECT 1 FROM pg_proc WHERE oid='crm.set_ticket_queue(uuid,uuid,uuid)'::regprocedure AND prosecdef AND proconfig=ARRAY['search_path=pg_catalog']::text[] AND pg_get_userbyid(proowner)='upc_queue_executor') OR EXISTS(SELECT 1 FROM pg_proc p CROSS JOIN LATERAL aclexplode(COALESCE(p.proacl,acldefault('f',p.proowner))) e WHERE p.oid='crm.set_ticket_queue(uuid,uuid,uuid)'::regprocedure AND e.grantee=0) THEN RAISE EXCEPTION 'FAIL function boundary'; END IF;
 END $test$;
 \echo PASS guarded queue assign/transfer/unassign, stale state and foreign scope denial, rollback, exact audit and reader denial
+
+SET SESSION AUTHORIZATION upc_queue_a;
+DO $fence$
+DECLARE q uuid; q2 uuid; q3 uuid; ticket uuid:='e0640000-0000-0000-0000-000000000001'; result uuid; facts jsonb; rev bigint;
+BEGIN
+ SELECT queue_id INTO STRICT q FROM crm.service_queues WHERE queue_key='main';
+ SELECT queue_id INTO STRICT q2 FROM crm.service_queues WHERE queue_key='second';
+ SELECT queue_id INTO STRICT q3 FROM crm.service_queues WHERE queue_key='third';
+ SELECT jsonb_build_object('tickets',(SELECT jsonb_agg(to_jsonb(x) ORDER BY ticket_id) FROM crm.support_tickets x),'audit',(SELECT jsonb_agg(to_jsonb(x) ORDER BY event_id) FROM ops.audit_events x)) INTO facts;
+ result:=crm.set_ticket_queue(ticket,NULL,3::bigint,NULL);
+ IF result IS DISTINCT FROM ticket OR facts IS DISTINCT FROM jsonb_build_object('tickets',(SELECT jsonb_agg(to_jsonb(x) ORDER BY ticket_id) FROM crm.support_tickets x),'audit',(SELECT jsonb_agg(to_jsonb(x) ORDER BY event_id) FROM ops.audit_events x)) THEN RAISE EXCEPTION 'FAIL versioned unadopted no-op'; END IF;
+ result:=crm.set_ticket_queue(ticket,NULL,3::bigint,q);
+ IF result IS DISTINCT FROM ticket OR NOT EXISTS(SELECT 1 FROM crm.support_tickets WHERE ticket_id=ticket AND queue_id=q AND queue_revision=4 AND queue_fenced) THEN RAISE EXCEPTION 'FAIL explicit versioned adoption'; END IF;
+ SELECT jsonb_build_object('tickets',(SELECT jsonb_agg(to_jsonb(x) ORDER BY ticket_id) FROM crm.support_tickets x),'audit',(SELECT jsonb_agg(to_jsonb(x) ORDER BY event_id) FROM ops.audit_events x)) INTO facts;
+ BEGIN PERFORM crm.set_ticket_queue(ticket,q2); RAISE EXCEPTION 'FAIL legacy overwrites adopted ticket'; EXCEPTION WHEN serialization_failure THEN IF SQLERRM<>'Ticket requires versioned transfer' THEN RAISE; END IF; END;
+ BEGIN PERFORM crm.set_ticket_queue(ticket,q,q2); RAISE EXCEPTION 'FAIL CAS overwrites adopted ticket'; EXCEPTION WHEN serialization_failure THEN IF SQLERRM<>'Ticket requires versioned transfer' THEN RAISE; END IF; END;
+ BEGIN PERFORM crm.set_ticket_queue(ticket,q,3::bigint,q2); RAISE EXCEPTION 'FAIL stale revision'; EXCEPTION WHEN serialization_failure THEN NULL; END;
+ BEGIN PERFORM crm.set_ticket_queue(ticket,q,NULL::bigint,q2); RAISE EXCEPTION 'FAIL missing revision'; EXCEPTION WHEN invalid_parameter_value THEN NULL; END;
+ BEGIN PERFORM crm.set_ticket_queue(ticket,q,-1::bigint,q2); RAISE EXCEPTION 'FAIL negative revision'; EXCEPTION WHEN invalid_parameter_value THEN NULL; END;
+ BEGIN PERFORM crm.set_ticket_queue(ticket,q,4::bigint,current_setting('upc.test_foreign_queue')::uuid); RAISE EXCEPTION 'FAIL foreign versioned queue'; EXCEPTION WHEN foreign_key_violation THEN NULL; END;
+ BEGIN PERFORM crm.set_ticket_queue('e0640000-0000-0000-0000-000000000002',NULL,0::bigint,q); RAISE EXCEPTION 'FAIL foreign versioned ticket'; EXCEPTION WHEN foreign_key_violation THEN NULL; END;
+ BEGIN PERFORM crm.set_ticket_queue(ticket,q,4::bigint,q2); RAISE EXCEPTION 'rollback' USING ERRCODE='P0002'; EXCEPTION WHEN no_data_found THEN NULL; END;
+ result:=crm.set_ticket_queue(ticket,q,4::bigint,q);
+ IF result IS DISTINCT FROM ticket OR facts IS DISTINCT FROM jsonb_build_object('tickets',(SELECT jsonb_agg(to_jsonb(x) ORDER BY ticket_id) FROM crm.support_tickets x),'audit',(SELECT jsonb_agg(to_jsonb(x) ORDER BY event_id) FROM ops.audit_events x)) THEN RAISE EXCEPTION 'FAIL versioned rejection/rollback/no-op facts'; END IF;
+ result:=crm.set_ticket_queue(ticket,q,4::bigint,q2);
+ IF result IS DISTINCT FROM ticket THEN RAISE EXCEPTION 'FAIL first ABA transition'; END IF;
+ result:=crm.set_ticket_queue(ticket,q2,5::bigint,q);
+ IF result IS DISTINCT FROM ticket OR NOT EXISTS(SELECT 1 FROM crm.support_tickets WHERE ticket_id=ticket AND queue_id=q AND queue_revision=6 AND queue_fenced) THEN RAISE EXCEPTION 'FAIL ABA fixture'; END IF;
+ SELECT jsonb_build_object('tickets',(SELECT jsonb_agg(to_jsonb(x) ORDER BY ticket_id) FROM crm.support_tickets x),'audit',(SELECT jsonb_agg(to_jsonb(x) ORDER BY event_id) FROM ops.audit_events x)) INTO facts;
+ BEGIN PERFORM crm.set_ticket_queue(ticket,q,4::bigint,q3); RAISE EXCEPTION 'FAIL ABA stale version admitted'; EXCEPTION WHEN serialization_failure THEN IF SQLERRM<>'Ticket queue revision changed; refresh before transfer' THEN RAISE; END IF; END;
+ IF facts IS DISTINCT FROM jsonb_build_object('tickets',(SELECT jsonb_agg(to_jsonb(x) ORDER BY ticket_id) FROM crm.support_tickets x),'audit',(SELECT jsonb_agg(to_jsonb(x) ORDER BY event_id) FROM ops.audit_events x)) OR (SELECT count(*) FROM ops.audit_events WHERE entity_type='crm.support_tickets' AND entity_id=ticket AND event_type='update')<>6 THEN RAISE EXCEPTION 'FAIL versioned audit or stale facts'; END IF;
+END $fence$;
+RESET SESSION AUTHORIZATION;
+\echo PASS explicit versioned adoption, compatibility denial, ABA revision rejection, cross-tenant scope, no-op/rollback and exact audit
+SET SESSION AUTHORIZATION upc_queue_reader;
+DO $reader$ BEGIN
+ BEGIN PERFORM crm.set_ticket_queue('e0640000-0000-0000-0000-000000000001',NULL); RAISE EXCEPTION 'FAIL reader legacy'; EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+ BEGIN PERFORM crm.set_ticket_queue('e0640000-0000-0000-0000-000000000001',NULL,6::bigint,NULL); RAISE EXCEPTION 'FAIL reader versioned'; EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+END $reader$;
+RESET SESSION AUTHORIZATION;
+SET SESSION AUTHORIZATION upc_queue_admin;
+SELECT platform.record_module_decision('a0640000-0000-0000-0000-000000000001','crm',false,NULL,'Synthetic approval disabled');
+RESET SESSION AUTHORIZATION;
+SET SESSION AUTHORIZATION upc_queue_a;
+DO $module$ DECLARE ticket uuid:='e0640000-0000-0000-0000-000000000001'; BEGIN
+ IF platform.module_enabled('crm') IS DISTINCT FROM false OR platform.has_paid_entitlement('crm') IS DISTINCT FROM true THEN RAISE EXCEPTION 'FAIL independent module approval fixture'; END IF;
+ BEGIN PERFORM crm.set_ticket_queue(ticket,NULL); RAISE EXCEPTION 'FAIL legacy module bypass'; EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+ BEGIN PERFORM crm.set_ticket_queue(ticket,NULL,NULL); RAISE EXCEPTION 'FAIL CAS module bypass'; EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+ BEGIN PERFORM crm.set_ticket_queue(ticket,NULL,6::bigint,NULL); RAISE EXCEPTION 'FAIL versioned module bypass'; EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+END $module$;
+RESET SESSION AUTHORIZATION;
+SET SESSION AUTHORIZATION upc_queue_admin;
+SELECT platform.record_module_decision('a0640000-0000-0000-0000-000000000001','crm',true,NULL,'Synthetic approval restored');
+RESET SESSION AUTHORIZATION;
+\echo PASS independent module approval denial on all three entry points
 -- Privileged test-only changes to synthetic fixture; outer transaction rolls back.
 UPDATE platform.subscriptions SET service_dates=daterange((statement_timestamp() AT TIME ZONE 'UTC')::date-30,(statement_timestamp() AT TIME ZONE 'UTC')::date,'[)') WHERE tenant_id='a0640000-0000-0000-0000-000000000001' AND request_key='queue-paid-0142';
 SET SESSION AUTHORIZATION upc_queue_a;
@@ -115,6 +171,7 @@ BEGIN
  SELECT jsonb_build_object('tickets',(SELECT jsonb_agg(to_jsonb(x) ORDER BY ticket_id) FROM crm.support_tickets x),'audit',(SELECT jsonb_agg(to_jsonb(x) ORDER BY event_id) FROM ops.audit_events x)) INTO facts;
  BEGIN PERFORM crm.set_ticket_queue(ticket,q); RAISE EXCEPTION 'FAIL legacy entitlement bypass'; EXCEPTION WHEN insufficient_privilege THEN NULL; END;
  BEGIN PERFORM crm.set_ticket_queue(ticket,NULL,q); RAISE EXCEPTION 'FAIL guarded entitlement bypass'; EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+ BEGIN PERFORM crm.set_ticket_queue(ticket,q,6::bigint,NULL); RAISE EXCEPTION 'FAIL versioned entitlement bypass'; EXCEPTION WHEN insufficient_privilege THEN NULL; END;
  IF facts IS DISTINCT FROM jsonb_build_object('tickets',(SELECT jsonb_agg(to_jsonb(x) ORDER BY ticket_id) FROM crm.support_tickets x),'audit',(SELECT jsonb_agg(to_jsonb(x) ORDER BY event_id) FROM ops.audit_events x)) THEN RAISE EXCEPTION 'FAIL denied facts'; END IF;
 END $deny$;
 RESET SESSION AUTHORIZATION;
@@ -130,6 +187,7 @@ BEGIN
  SELECT jsonb_build_object('tickets',(SELECT jsonb_agg(to_jsonb(x) ORDER BY ticket_id) FROM crm.support_tickets x),'audit',(SELECT jsonb_agg(to_jsonb(x) ORDER BY event_id) FROM ops.audit_events x)) INTO facts;
  BEGIN PERFORM crm.set_ticket_queue(ticket,q); RAISE EXCEPTION 'FAIL legacy entitlement bypass'; EXCEPTION WHEN insufficient_privilege THEN NULL; END;
  BEGIN PERFORM crm.set_ticket_queue(ticket,NULL,q); RAISE EXCEPTION 'FAIL guarded entitlement bypass'; EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+ BEGIN PERFORM crm.set_ticket_queue(ticket,q,6::bigint,NULL); RAISE EXCEPTION 'FAIL versioned entitlement bypass'; EXCEPTION WHEN insufficient_privilege THEN NULL; END;
  IF facts IS DISTINCT FROM jsonb_build_object('tickets',(SELECT jsonb_agg(to_jsonb(x) ORDER BY ticket_id) FROM crm.support_tickets x),'audit',(SELECT jsonb_agg(to_jsonb(x) ORDER BY event_id) FROM ops.audit_events x)) THEN RAISE EXCEPTION 'FAIL denied facts'; END IF;
 END $deny$;
 RESET SESSION AUTHORIZATION;
@@ -145,5 +203,15 @@ DO $acl$ BEGIN
  OR NOT EXISTS(SELECT 1 FROM pg_class WHERE oid='crm.support_tickets'::regclass AND relrowsecurity AND relforcerowsecurity)
  THEN RAISE EXCEPTION 'FAIL shared writer ACL/RLS boundary'; END IF;
 END $acl$;
-\echo PASS both overloads retain private definer and runtime cannot write queue_id directly
+\echo PASS both compatibility overloads retain private definer and runtime cannot write queue_id directly
+DO $fence_acl$ BEGIN
+ IF NOT EXISTS(SELECT 1 FROM pg_proc WHERE oid='crm.set_ticket_queue(uuid,uuid,bigint,uuid)'::regprocedure AND prosecdef AND proconfig=ARRAY['search_path=pg_catalog']::text[] AND pg_get_userbyid(proowner)='upc_queue_executor')
+ OR NOT EXISTS(SELECT 1 FROM pg_proc WHERE oid='crm.apply_ticket_queue_transition(uuid,uuid,text,uuid,bigint)'::regprocedure AND NOT prosecdef AND proconfig=ARRAY['search_path=pg_catalog']::text[] AND pg_get_userbyid(proowner)='upc_queue_executor')
+ OR EXISTS(SELECT 1 FROM pg_proc p CROSS JOIN LATERAL aclexplode(COALESCE(p.proacl,acldefault('f',p.proowner))) e WHERE p.oid IN ('crm.set_ticket_queue(uuid,uuid,bigint,uuid)'::regprocedure,'crm.apply_ticket_queue_transition(uuid,uuid,text,uuid,bigint)'::regprocedure) AND e.grantee=0)
+ OR NOT has_function_privilege('upc_runtime','crm.set_ticket_queue(uuid,uuid,bigint,uuid)','EXECUTE')
+ OR has_function_privilege('upc_runtime','crm.apply_ticket_queue_transition(uuid,uuid,text,uuid,bigint)','EXECUTE')
+ OR EXISTS(SELECT 1 FROM unnest(ARRAY['queue_revision','queue_fenced']) c(col) WHERE has_column_privilege('upc_runtime','crm.support_tickets',c.col,'UPDATE') OR has_column_privilege('upc_runtime','crm.support_tickets',c.col,'INSERT'))
+ THEN RAISE EXCEPTION 'FAIL revision writer boundary'; END IF;
+END $fence_acl$;
+\echo PASS private sole writer, versioned definer, no public/runtime direct fence writes
 ROLLBACK;
